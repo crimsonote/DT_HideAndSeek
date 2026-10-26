@@ -643,6 +643,17 @@ namespace HideAndSeek.Features.Rule
             GamePlayer visual = null;
             int visualId = 0;
             bool shellDummy = false;
+
+            // 关键不变量：空壳的原 ID 座位必须仍被占用，否则 CreatePlayer 可能把同一个 ID
+            // 再分配给幽灵；座位表失配时（迁移/误释放）新玩家也会撞到该 ID。
+            MarkSeat(player);
+            if (!Server.ObjectUtils.HasFreeSeat())
+            {
+                Plugin.Log.LogWarning(
+                    $"[HS] TraditionalMode/Shell：#{pid} 没有空余座位，放弃本次空壳转换。");
+                return false;
+            }
+
             try
             {
                 // 1) 原 ID 变空壳。手写 IsDummy，不走 ConvertToDummy：
@@ -670,7 +681,23 @@ namespace HideAndSeek.Features.Rule
                 // 3) 新 ID 幽灵：session.Player 换成幽灵，
                 //    客户端后续 C_MOVE 会直接落到它身上（服务端 HandleMove 用 session.Player）。
                 ghost = Server.ObjectUtils.CreatePlayer(live, name);
-                GhostIds.Add(ghost.PublicInfo.PlayerId);
+                int ghostId = ghost.PublicInfo.PlayerId;
+                bool duplicateId = false;
+                foreach (var other in room.Players)
+                {
+                    if (other != null && other != ghost
+                        && other.PublicInfo?.PlayerId == ghostId)
+                    {
+                        duplicateId = true;
+                        break;
+                    }
+                }
+                if (ghostId <= 0 || ghostId == pid || duplicateId)
+                {
+                    throw new global::System.InvalidOperationException(
+                        $"幽灵 ID 非法/重复：shell={pid}, ghost={ghostId}");
+                }
+                GhostIds.Add(ghostId);
                 ghost.IsSpectator = true;
                 ghost.Color = color;
                 ghost.OwnedCharacterIds = owned;
@@ -750,23 +777,25 @@ namespace HideAndSeek.Features.Rule
                 {
                     if (ghost != null)
                     {
+                        int failedGhostId = ghost.PublicInfo?.PlayerId ?? 0;
                         ghost.Clear();
                         room.Players.Remove(ghost);
                         room.AlivePlayers.Remove(ghost);
                         room.DeadPlayers.Remove(ghost);
-                        FreeGhostSeat(ghost);
+                        if (failedGhostId > 0 && failedGhostId != pid)
+                            FreeGhostSeat(ghost);
+                        GhostIds.Remove(failedGhostId);
                         if (live.Player == ghost)
                             live.Player = player;
                     }
                     ShellIds.Remove(pid);
-                    if (ghost?.PublicInfo != null)
-                        GhostIds.Remove(ghost.PublicInfo.PlayerId);
                     if (shellDummy)
                         SetIsDummy(player, false);
                     player.DetachSession(live);
                     live.PlayerID = account;
                     if (live.Player == null || live.Player == ghost)
                         live.Player = player;
+                    MarkSeat(player);
                     if (ghost != null)
                     {
                         // 幽灵 MakeSpectatorGhost 会把本人客户端速度设为 840；回滚也要收回。
@@ -820,6 +849,48 @@ namespace HideAndSeek.Features.Rule
             if (id <= 0 || id > Server.ObjectUtils.PlayerSeatList.Count)
                 return;
             Server.ObjectUtils.PlayerSeatList[id - 1] = false;
+        }
+
+        /// <summary>强制把玩家当前 ID 的座位标为占用；修复迁移/误释放后的座位表失配。</summary>
+        private static void MarkSeat(GamePlayer player)
+        {
+            int id = player?.PublicInfo?.PlayerId ?? 0;
+            if (id <= 0)
+                return;
+            Server.ObjectUtils.HasFreeSeat();   // 先 FillSeats 到 16
+            if (id <= Server.ObjectUtils.PlayerSeatList.Count)
+                Server.ObjectUtils.PlayerSeatList[id - 1] = true;
+        }
+
+        /// <summary>
+        /// 新玩家加入前先按当前 Players 重同步座位表：如果大厅里仍有一个原 ID=1 的空壳，
+        /// 而座位表被误置为 false，HandleEnterPlayer 会把它再分给新玩家，出现两个 id=1。
+        /// 只把“已有玩家”的座位标 true，不释放任何座位，也不改现有玩家。
+        /// </summary>
+        [HarmonyPatch(typeof(GameRoom), nameof(GameRoom.HandleEnterPlayer))]
+        internal static class JoinSeatResyncHook
+        {
+            [HarmonyPrefix]
+            private static void Prefix(GameRoom __instance)
+            {
+                if (__instance?.Players == null)
+                    return;
+                Server.ObjectUtils.HasFreeSeat();
+                var seen = new HashSet<int>();
+                foreach (var player in __instance.Players)
+                {
+                    int id = player?.PublicInfo?.PlayerId ?? 0;
+                    if (id <= 0)
+                        continue;
+                    MarkSeat(player);
+                    if (!seen.Add(id))
+                    {
+                        Plugin.Log.LogWarning(
+                            $"[HS] TraditionalMode/Seat：检测到重复 PlayerId={id}，"
+                            + "座位表已按 Players 重同步；如果新玩家已分到重复 ID，需要重进房间。");
+                    }
+                }
+            }
         }
 
         /// <summary>
@@ -948,7 +1019,9 @@ namespace HideAndSeek.Features.Rule
                         room?.Players?.Remove(ghost);
                         room?.AlivePlayers?.Remove(ghost);
                         room?.DeadPlayers?.Remove(ghost);
-                        FreeGhostSeat(ghost);
+                        int ghostId = ghost.PublicInfo?.PlayerId ?? 0;
+                        if (ghostId > 0 && ghostId != link.ShellId)
+                            FreeGhostSeat(ghost);
                     }
 
                     var shell = link.Shell;
@@ -964,6 +1037,7 @@ namespace HideAndSeek.Features.Rule
                         }
                         SetIsDummy(shell, false);
                         shell.PublicInfo.IsGhost = false;
+                        MarkSeat(shell);
                         if (link.LiveSession != null)
                         {
                             shell.DetachSession(link.LiveSession);
