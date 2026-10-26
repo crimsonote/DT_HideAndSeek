@@ -607,11 +607,42 @@ namespace HideAndSeek.Features.Rule
                         Player = player
                     });
 
-                    // 纯服务端补救：S_ENTER_GAME 的 spectator 分支会走 Dead() 的
-                    // HideAll + CloseAllInGameUI。局内再补一次 Survive 状态包，让客户端
-                    // 重新走加载/状态切换；随后补 S_FADE_IN 结束加载。
+                    // 纯服务端补救：S_ENTER_GAME 的 spectator 分支会在客户端走
+                    // Dead() → HideAll + CloseAllInGameUI；而补发同一个 Survive 时，
+                    // Managers.Game.State 的 setter 会因 same-state 直接 no-op，不会 ShowUI。
+                    // 所以必须先发一个不同状态（PickCharacter），再切回 Survive，强制
+                    // 客户端真正执行 EndState/StartState。PickCharacter 在客户端只开/关选角
+                    // 弹窗，比 Detective 的设备/照片/BGM 副作用轻。
+                    // 只发给该 spectator，服务端状态始终是 Survive。
                     HostPeerSession spectatorSession = spectator.Session;
                     room.PushAfter(300, () =>
+                    {
+                        try
+                        {
+                            spectatorSession?.Send(new S_CHANGE_GAME_STATE
+                            {
+                                State = EGameState.PickCharacter
+                            });
+                        }
+                        catch (global::System.Exception ex)
+                        {
+                            Plugin.Log.LogWarning(
+                                $"[HS] TraditionalMode/Shell：#{pid} 补发 PickCharacter 失败 — {ex.Message}");
+                        }
+                    });
+                    room.PushAfter(900, () =>
+                    {
+                        try
+                        {
+                            spectatorSession?.Send(new S_FADE_IN());
+                        }
+                        catch (global::System.Exception ex)
+                        {
+                            Plugin.Log.LogWarning(
+                                $"[HS] TraditionalMode/Shell：#{pid} 补发 PickCharacter FADE_IN 失败 — {ex.Message}");
+                        }
+                    });
+                    room.PushAfter(1200, () =>
                     {
                         try
                         {
@@ -623,10 +654,10 @@ namespace HideAndSeek.Features.Rule
                         catch (global::System.Exception ex)
                         {
                             Plugin.Log.LogWarning(
-                                $"[HS] TraditionalMode/Shell：#{pid} 补发 S_CHANGE_GAME_STATE 失败 — {ex.Message}");
+                                $"[HS] TraditionalMode/Shell：#{pid} 补发 Survive 失败 — {ex.Message}");
                         }
                     });
-                    room.PushAfter(1200, () =>
+                    room.PushAfter(1800, () =>
                     {
                         try
                         {
@@ -635,14 +666,14 @@ namespace HideAndSeek.Features.Rule
                         catch (global::System.Exception ex)
                         {
                             Plugin.Log.LogWarning(
-                                $"[HS] TraditionalMode/Shell：#{pid} 补发 S_FADE_IN 失败 — {ex.Message}");
+                                $"[HS] TraditionalMode/Shell：#{pid} 补发 Survive FADE_IN 失败 — {ex.Message}");
                         }
                     });
 
                     count++;
                     Plugin.Log.LogInfo(
                         $"[HS] TraditionalMode/Shell：#{pid} 已继承为空壳，并让同一 Session 重进为 spectator。"
-                        + " 已对齐新 spectator 到空壳位置，并补发 Survive 状态包。");
+                        + " 已对齐新 spectator 到空壳位置，并补发 PickCharacter→Survive 状态过渡。");
                 }
                 catch (global::System.Exception ex)
                 {
