@@ -112,9 +112,19 @@ namespace HideAndSeek.Features.Rule
             public GamePlayer Ghost;
             public HostPeerSession LiveSession;
             public string Account;
+            /// <summary>仅发给本人客户端的视觉空壳（独立 ID，避免与原 ID 的 MyPlayer 冲突）。</summary>
+            public GamePlayer Visual;
+            public int VisualId;
         }
 
         private static readonly List<ShellLink> ShellLinks = new List<ShellLink>();
+
+        /// <summary>
+        /// 客户端视觉空壳的 ID 段。不能用真实座位号：原版座位只有 16 个，
+        /// 真人 + 幽灵 + 视觉壳会超；这个 ID 只存在于客户端缓存，服务端不放进 Players。
+        /// </summary>
+        private static int _visualSeq;
+        private const int VisualIdBase = 800000;
 
         /// <summary>本局空壳的 PlayerId（roster 里把 IsDummy 伪装成 false）。</summary>
         private static readonly HashSet<int> ShellIds = new HashSet<int>();
@@ -125,6 +135,10 @@ namespace HideAndSeek.Features.Rule
         /// <summary>服务端 Player.IsDummy 的私有 setter backing field（0.1.18c Server.Game.Player）。</summary>
         private static readonly FieldInfo IsDummyField =
             AccessTools.Field(typeof(GamePlayer), "<IsDummy>k__BackingField");
+
+        /// <summary>服务端 Player.IsAlive 的私有 setter backing field。</summary>
+        private static readonly FieldInfo IsAliveField =
+            AccessTools.Field(typeof(GamePlayer), "<IsAlive>k__BackingField");
 
         /// <summary>本模式施加了 Stop 的白方；归零/换阶段时逐个撤销。</summary>
         private static readonly List<GamePlayer> FrozenWhites = new List<GamePlayer>();
@@ -626,6 +640,8 @@ namespace HideAndSeek.Features.Rule
             var steamId = live.SteamId;
 
             GamePlayer ghost = null;
+            GamePlayer visual = null;
+            int visualId = 0;
             bool shellDummy = false;
             try
             {
@@ -681,7 +697,20 @@ namespace HideAndSeek.Features.Rule
                 live.Send(new S_DEAD());
                 ghost.ChangeArea(pos, true);
 
-                // 5) 幽灵视角：补黑方标记与其他玩家实体。
+                // 5) 本人客户端的视觉空壳：独立 ID + 原昵称/角色/位置。
+                //    原 ID 的 MyPlayer 已经是死亡幽灵，同 ID 不可能再显示一个空壳；
+                //    用一个只发给本人的“视觉 Player”来渲染自己的空壳。
+                visual = CreateVisualShell(player, name, characterId, pos, color, owned, out visualId);
+                live.Send(new S_ADD_PLAYER
+                {
+                    PlayerId = visualId,
+                    Name = name,
+                    AccountId = "",
+                    CharacterId = characterId
+                });
+                live.Send(new S_SPAWN { Player = visual.PublicInfo.Clone() });
+
+                // 6) 幽灵视角：补黑方标记与其他玩家实体。
                 //    必须排除空壳自己、幽灵自己、以及任何观战者：
                 //    客户端收到 S_SPAWN(空壳 ID) 会把 MyPlayer 从死亡态覆盖回空壳状态。
                 foreach (var p in room.Players)
@@ -697,14 +726,16 @@ namespace HideAndSeek.Features.Rule
                     live.Send(new S_SPAWN { Player = p.PublicInfo.Clone() });
                 }
 
-                // 6) 记录映射。
+                // 7) 记录映射。
                 ShellLinks.Add(new ShellLink
                 {
                     ShellId = pid,
                     Shell = player,
                     Ghost = ghost,
                     LiveSession = live,
-                    Account = account
+                    Account = account,
+                    Visual = visual,
+                    VisualId = visualId
                 });
 
                 Plugin.Log.LogInfo(
@@ -758,6 +789,14 @@ namespace HideAndSeek.Features.Rule
             return true;
         }
 
+        private static bool SetIsAlive(GamePlayer player, bool value)
+        {
+            if (IsAliveField == null || player == null)
+                return false;
+            IsAliveField.SetValue(player, value);
+            return true;
+        }
+
         /// <summary>幽灵是 ObjectUtils.CreatePlayer 分配的临时座位；移除时必须归还，否则多局后座位耗尽。</summary>
         private static void FreeGhostSeat(GamePlayer ghost)
         {
@@ -765,6 +804,42 @@ namespace HideAndSeek.Features.Rule
             if (id <= 0 || id > Server.ObjectUtils.PlayerSeatList.Count)
                 return;
             Server.ObjectUtils.PlayerSeatList[id - 1] = false;
+        }
+
+        /// <summary>
+        /// 只发给本人客户端的视觉空壳。ID 取保留段，不占真实座位；
+        /// 昵称/角色/位置/手持物与原空壳一致，服务端不把它放进 Players/Area。
+        /// </summary>
+        private static GamePlayer CreateVisualShell(
+            GamePlayer shell, string name, int characterId, PosInfo pos,
+            EPlayerColor color, List<int> owned, out int visualId)
+        {
+            visualId = NextVisualId();
+            var session = new HostPeerSession(null)
+            {
+                PlayerID = "",
+                Player = null
+            };
+            var visual = new Server.Game.Player(visualId, session, name);
+            session.Player = visual;
+            SetIsAlive(visual, true);
+            visual.IsSpectator = false;
+            visual.Color = color;
+            visual.OwnedCharacterIds = new List<int>(owned);
+            visual.CharacterId = characterId;
+            visual.PublicInfo.CharacterId = characterId;
+            visual.PublicInfo.Pos = pos.Clone();
+            visual.PublicInfo.State = shell.PublicInfo.State;
+            visual.PublicInfo.LookLeft = shell.PublicInfo.LookLeft;
+            visual.PublicInfo.HandItemId = shell.PublicInfo.HandItemId;
+            visual.PublicInfo.IsGhost = false;
+            return visual;
+        }
+
+        private static int NextVisualId()
+        {
+            _visualSeq = (_visualSeq + 1) % 100000;
+            return VisualIdBase + _visualSeq;
         }
 
         /// <summary>
@@ -793,6 +868,14 @@ namespace HideAndSeek.Features.Rule
                     var shell = link.Shell;
                     if (shell != null)
                     {
+                        // 先让本人客户端销毁视觉空壳（独立 ID），再交还原 ID 的 session。
+                        if (link.VisualId != 0 && link.LiveSession != null)
+                        {
+                            link.LiveSession.Send(new S_LEAVE_GAME
+                            {
+                                PlayerId = link.VisualId
+                            });
+                        }
                         SetIsDummy(shell, false);
                         shell.PublicInfo.IsGhost = false;
                         if (link.LiveSession != null)
@@ -856,7 +939,36 @@ namespace HideAndSeek.Features.Rule
                     if (ShellIds.Contains(id))
                         pkt.Entries[i].IsDummy = false;   // 黑方看到的是原玩家，不是假人
                 }
-                __instance.Broadcast(pkt);
+                // 按收件人分包：视觉空壳只出现在**本人**客户端，
+                // 否则 ApplyRoster 的差集会每秒把客户端视觉壳 Despawn 掉。
+                foreach (var recipient in __instance.Players)
+                {
+                    if (recipient?.Session == null)
+                        continue;
+
+                    var copy = pkt.Clone();
+                    foreach (var link in ShellLinks)
+                    {
+                        if (link.Visual == null || link.VisualId == 0)
+                            continue;
+                        if (!ReferenceEquals(link.LiveSession, recipient.Session))
+                            continue;
+
+                        copy.Entries.Add(new RosterEntry
+                        {
+                            PlayerId = link.VisualId,
+                            Name = link.Shell?.Name ?? "",
+                            AccountId = "",
+                            SteamId = 0,
+                            IsDummy = false,
+                            IsAlive = link.Visual.IsAlive,
+                            CharacterId = link.Shell?.PublicInfo?.CharacterId ?? 0,
+                            IsSpectator = false,
+                            PingMs = 0
+                        });
+                    }
+                    recipient.Session.Send(copy);
+                }
                 return false;
             }
         }
@@ -884,6 +996,70 @@ namespace HideAndSeek.Features.Rule
                 player.IsMove = pkt.IsMove;
                 player.ChangeArea(pos, false);
                 return false;
+            }
+        }
+
+        /// <summary>
+        /// 真实空壳（原 ID）被击杀时，把死亡表现同步给本人客户端的视觉空壳：
+        /// 先用 DyingVfx 在视觉 ID 上播死亡效果，1.5 秒后再 S_DESPAWN。
+        /// 尸体本身由原版 CreateCorpse 广播，本人也能看到。
+        /// </summary>
+        [HarmonyPatch(typeof(GamePlayer), nameof(GamePlayer.OnDead))]
+        internal static class ShellVisualDeathHook
+        {
+            [HarmonyPostfix]
+            private static void Postfix(GamePlayer __instance)
+            {
+                if (__instance?.PublicInfo == null)
+                    return;
+
+                ShellLink link = null;
+                foreach (var item in ShellLinks)
+                {
+                    if (item.Shell == __instance || item.ShellId == __instance.PublicInfo.PlayerId)
+                    {
+                        link = item;
+                        break;
+                    }
+                }
+                if (link?.Visual == null || link.VisualId == 0 || link.LiveSession == null)
+                    return;
+                if (!link.Visual.IsAlive)
+                    return;
+
+                SetIsAlive(link.Visual, false);
+                try
+                {
+                    link.LiveSession.Send(new S_PLAY_EFFECT
+                    {
+                        Type = EEffectType.DyingVfx,
+                        DeviceId = link.VisualId,
+                        Pos = __instance.PublicInfo.Pos.Clone()
+                    });
+
+                    var live = link.LiveSession;
+                    int visualId = link.VisualId;
+                    GameRoom.Instance?.PushAfter(1500, () =>
+                    {
+                        try
+                        {
+                            live.Send(new S_DESPAWN { PlayerId = visualId });
+                        }
+                        catch (global::System.Exception)
+                        {
+                            // 客户端已离开/回大厅时忽略
+                        }
+                    });
+                    GameRoom.Instance?.MarkRosterDirty();
+                    Plugin.Log.LogInfo(
+                        $"[HS] TraditionalMode/Shell：原 ID #{link.ShellId} 被击杀，"
+                        + "已把死亡表现同步到本人客户端的视觉空壳。");
+                }
+                catch (global::System.Exception ex)
+                {
+                    Plugin.Log.LogWarning(
+                        $"[HS] TraditionalMode/Shell：#{link.ShellId} 视觉空壳死亡同步失败 — {ex.Message}");
+                }
             }
         }
 
