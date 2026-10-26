@@ -7,7 +7,6 @@ using HarmonyLib;
 using Protocol;
 using Server.Game;
 using HideAndSeek.Core;
-using HideAndSeek.Features.Disguise;
 using HideAndSeek.Game;
 using GamePlayer = Server.Game.Player;
 
@@ -64,14 +63,10 @@ namespace HideAndSeek.Features.Rule
         public static ConfigEntry<bool> EndAtThirty;
 
         [ConfigField(false,
-            "空壳旁观（实验，默认关闭）：黑找阶段把白方真人切成旁观幽灵，原 Player 继承为 dummy 空壳留在原地。" +
-            "空壳可被黑刀、计入白方存活；关闭则沿用 Stop 冻结。")]
+            "空壳旁观（实验，默认关闭）：黑找阶段让白方真人客户端走原版死亡幽灵视角，" +
+            "服务端保留原 ID 的 dummy 空壳（可被黑刀、计入白方存活），另建一个新 ID 的旁观幽灵承载移动/区域。" +
+            "关闭则沿用 Stop 冻结。")]
         public static ConfigEntry<bool> ShellSpectator;
-
-        [ConfigField(false,
-            "房主端测试补丁（仅 host，默认关闭）：局内 spectator 的 S_ENTER_GAME 本来应配合 S_CONNECT 重载场景；" +
-            "房主不能重载共享场景，这里只做客户端清旧 MyPlayer/跳过 HideAll/恢复世界对象，用于测试空壳旁观。")]
-        public static ConfigEntry<bool> HostShellClientShim;
 
         // ══ 状态 ══════════════════════════════════════════════════════
 
@@ -105,8 +100,31 @@ namespace HideAndSeek.Features.Rule
         /// <summary>是否已经给白方发过指向黑方的箭头。</summary>
         private static bool _arrowSent;
 
-        /// <summary>房主端测试补丁：当前这次 S_ENTER_GAME 是局内 spectator 转换。</summary>
-        private static bool _hostShellShimActive;
+        /// <summary>
+        /// 空壳旁观：原 ID 空壳 ↔ 新 ID 服务端幽灵的映射。
+        /// 客户端主视角仍是原 ID 的 MyPlayer（收 S_DEAD 变死亡幽灵），
+        /// 服务端幽灵只承载移动/区域/会话，不参与胜负与人数结算。
+        /// </summary>
+        private sealed class ShellLink
+        {
+            public int ShellId;
+            public GamePlayer Shell;
+            public GamePlayer Ghost;
+            public HostPeerSession LiveSession;
+            public string Account;
+        }
+
+        private static readonly List<ShellLink> ShellLinks = new List<ShellLink>();
+
+        /// <summary>本局空壳的 PlayerId（roster 里把 IsDummy 伪装成 false）。</summary>
+        private static readonly HashSet<int> ShellIds = new HashSet<int>();
+
+        /// <summary>本局服务端幽灵的 PlayerId（roster 里过滤掉，客户端不知道它的存在）。</summary>
+        private static readonly HashSet<int> GhostIds = new HashSet<int>();
+
+        /// <summary>服务端 Player.IsDummy 的私有 setter backing field（0.1.18c Server.Game.Player）。</summary>
+        private static readonly FieldInfo IsDummyField =
+            AccessTools.Field(typeof(GamePlayer), "<IsDummy>k__BackingField");
 
         /// <summary>本模式施加了 Stop 的白方；归零/换阶段时逐个撤销。</summary>
         private static readonly List<GamePlayer> FrozenWhites = new List<GamePlayer>();
@@ -184,7 +202,8 @@ namespace HideAndSeek.Features.Rule
             [HarmonyPostfix]
             private static void Postfix(GameRoom __instance)
             {
-                // 先把上一局可能残留的 Stop/TheWorld 清掉，再锁存本局设置。
+                // 先把上一局可能残留的 Stop/TheWorld/空壳链接清掉，再锁存本局设置。
+                ResetShellState();
                 CleanupBuffs();
                 _phase = Phase.None;
                 _triggered = false;
@@ -213,6 +232,16 @@ namespace HideAndSeek.Features.Rule
         [HarmonyPatch(typeof(GameRoom), "StartLobby")]
         internal static class LobbyHook
         {
+            /// <summary>
+            /// 回大厅：客户端回执已经完成，此时才安全移除幽灵/把原 ID 交还。
+            /// 必须在 StartLobby 原方法之前做 —— 原方法会把 IsDummy 玩家当断线替身清理掉。
+            /// </summary>
+            [HarmonyPrefix]
+            private static void Prefix(GameRoom __instance)
+            {
+                ReleaseShells(__instance, "回到大厅");
+            }
+
             [HarmonyPostfix]
             private static void Postfix()
             {
@@ -221,6 +250,20 @@ namespace HideAndSeek.Features.Rule
                 _triggered = false;
                 _initialRemain = 0f;
                 CleanupBuffs();
+            }
+        }
+
+        /// <summary>
+        /// 进入结算：阶段切换已完成，先把原 ID 交还、移除幽灵，
+        /// 让结算列表里只出现原 ID 玩家，而不是空壳 + 幽灵两份。
+        /// </summary>
+        [HarmonyPatch(typeof(GameRoom), "StartTotalResult")]
+        internal static class TotalResultHook
+        {
+            [HarmonyPrefix]
+            private static void Prefix(GameRoom __instance)
+            {
+                ReleaseShells(__instance, "进入结算");
             }
         }
 
@@ -233,7 +276,8 @@ namespace HideAndSeek.Features.Rule
                 if (state == EGameState.Survive)
                     return;
 
-                // 离开生存阶段：撤销所有由本模式施加的 Buff，避免带到结算/大厅。
+                // 离开生存阶段：只撤 Buff。空壳/幽灵的身份交接放到 StartLobby / StartTotalResult
+                // 之后做 —— 阶段切换的 CompleteWaitCount 是在广播前算的，提前移除幽灵会少一个回执。
                 _phase = Phase.None;
                 CleanupBuffs();
             }
@@ -452,7 +496,8 @@ namespace HideAndSeek.Features.Rule
             {
                 if (!ActiveThisRound)
                 {
-                    // HS_Mode 被关掉（或本局未锁存）—— 立即回滚，别把玩家冻在大厅里。
+                    // HS_Mode 被关掉（或本局未锁存）—— 撤销冻结，但**不移除空壳/幽灵**：
+                    // 中途交还会让客户端（仍是死亡幽灵）重新控制空壳。统一等 StartLobby。
                     if (_phase != Phase.None || FrozenWhites.Count > 0 || _black != null)
                     {
                         _phase = Phase.None;
@@ -463,7 +508,8 @@ namespace HideAndSeek.Features.Rule
 
                 if (__instance == null || __instance.State != EGameState.Survive)
                 {
-                    if (_phase != Phase.None || FrozenWhites.Count > 0 || _black != null)
+                    if (_phase != Phase.None || FrozenWhites.Count > 0
+                        || _black != null || ShellLinks.Count > 0)
                     {
                         _phase = Phase.None;
                         CleanupBuffs();
@@ -535,14 +581,14 @@ namespace HideAndSeek.Features.Rule
         }
 
         /// <summary>
-        /// 空壳旁观：白方真人原 Player 先 ConvertToDummy 继承为空壳，
-        /// 再让同一 Session 走原版 HandleEnterPlayer 的局内重进分支，
-        /// 生成新 spectator Player（新 id）并调用 EnterSpectator / EnterGhostVisibility。
-        ///
-        /// 这样：
-        ///   · 空壳保留原 id/座位/名字/位置，可被黑刀、计入白方存活；
-        ///   · 真人客户端变新 spectator，幽灵互看走原版；
-        ///   · 不真的断网。
+        /// 空壳旁观（纯服务端）：
+        ///   · 原 ID 的 Player 变 dummy 空壳，保留位置/角色/名字/座位/分数，可被黑刀；
+        ///   · 新 ID 的 spectator 幽灵只承载会话、移动与区域，客户端不知道它的存在；
+        ///   · 白方原客户端收到 S_DEAD，走原版死亡幽灵视角
+        ///     （死亡消息收尾会 CanControl=true + ShowUI，约 6 秒后即可移动）；
+        ///   · 原客户端的 C_MOVE 由原 session 直接落到新 ID 幽灵（session.Player 已换成幽灵），
+        ///     空壳不会跟着跑。
+        /// 离开生存阶段/回大厅时由 ReleaseShells 把身份交还原 ID。
         /// </summary>
         private static int EnterShellSearch(GameRoom room)
         {
@@ -559,255 +605,282 @@ namespace HideAndSeek.Features.Rule
                 if (player.Color == EPlayerColor.Black || player.Color == EPlayerColor.Dark)
                     continue;
 
-                int pid = player.PublicInfo.PlayerId;
-                try
-                {
-                    // 已完成的伪装保留给原空壳（黑方 E 才现形）；只取消未完成的 Arming。
-                    ItemDisguiseFeature.PrepareForShell(player);
-
-                    string name = player.Name;
-                    string account = player.AccountID;
-                    var owned = player.OwnedCharacterIds != null
-                        ? new List<int>(player.OwnedCharacterIds)
-                        : new List<int>();
-                    var session = player.Session;
-                    PosInfo shellPos = player.PublicInfo.Pos.Clone();
-
-                    // 1) 原 Player 继承为空壳：id/座位/位置/角色全部保留。
-                    player.ConvertToDummy();
-
-                    // 2) 同一 Session 模拟一次局内重进：原版会识别旧 dummy，新建 spectator。
-                    var enter = new C_ENTER_GAME
-                    {
-                        PlayerName = name,
-                        PlayerId = account ?? "",
-                        PlayerCapacity = 16
-                    };
-                    foreach (int c in owned)
-                        enter.OwnedCharacterIds.Add(c);
-
-                    room.HandleEnterPlayer(session, enter);
-
-                    GamePlayer spectator = room.Players.FirstOrDefault(p =>
-                        p != null && p != player && p.Session == session && p.IsSpectator);
-                    if (spectator == null)
-                    {
-                        // HandleEnterPlayer 失败时会自己移除/断开 Session；这里尽量把原 Player 恢复成活人，
-                        // 至少不留下一个“原玩家被标 dummy、客户端却没了”的残局。
-                        player.RevertDummy();
-                        Plugin.Log.LogWarning(
-                            $"[HS] TraditionalMode/Shell：#{pid} 重进 spectator 失败，已尝试恢复原 Player。");
-                        continue;
-                    }
-
-                    // 新 spectator 默认出生点可能在场景外，先对齐到原空壳位置，避免镜头对着黑屏。
-                    if (spectator.PublicInfo != null)
-                    {
-                        spectator.PublicInfo.Pos = shellPos.Clone();
-                        spectator.Move(shellPos);
-                    }
-
-                    // 原空壳不再有客户端；HandleEnterPlayer 的 flag4 会给它一个同 SteamId 的
-                    // 新 HostPeerSession，避免它继续往真人客户端发“旧 Player”的包。
-                    player.DetachSession(new HostPeerSession(null)
-                    {
-                        PlayerID = account ?? "",
-                        Player = player
-                    });
-
-                    // 纯服务端补救：S_ENTER_GAME 的 spectator 分支会在客户端走
-                    // Dead() → HideAll + CloseAllInGameUI；same-state Survive 会被
-                    // Managers.Game.State 的 _state != value 判断跳过。只给该 spectator
-                    // 强制切到 Detective 并停在那里：白方已经是幽灵，作为观察者停在
-                    // 调查 HUD 是可接受的；不切回 Survive，避免反向状态/倒计时时序问题。
-                    // 服务端状态仍是 Survive，仅该客户端本地切 UI 状态。
-                    HostPeerSession spectatorSession = spectator.Session;
-                    room.PushAfter(300, () =>
-                    {
-                        // 房主测试补丁自己负责客户端 UI；不再发 Detective 状态包。
-                        if (HostShellClientShim != null && HostShellClientShim.Value)
-                            return;
-                        try
-                        {
-                            spectatorSession?.Send(new S_CHANGE_GAME_STATE
-                            {
-                                State = EGameState.Detective
-                            });
-                        }
-                        catch (global::System.Exception ex)
-                        {
-                            Plugin.Log.LogWarning(
-                                $"[HS] TraditionalMode/Shell：#{pid} 补发 Detective 失败 — {ex.Message}");
-                        }
-                    });
-                    room.PushAfter(900, () =>
-                    {
-                        if (HostShellClientShim != null && HostShellClientShim.Value)
-                            return;
-                        try
-                        {
-                            spectatorSession?.Send(new S_FADE_IN());
-                        }
-                        catch (global::System.Exception ex)
-                        {
-                            Plugin.Log.LogWarning(
-                                $"[HS] TraditionalMode/Shell：#{pid} 补发 Detective FADE_IN 失败 — {ex.Message}");
-                        }
-                    });
-
+                if (EnterOneShell(room, player))
                     count++;
-                    Plugin.Log.LogInfo(
-                        $"[HS] TraditionalMode/Shell：#{pid} 已继承为空壳，并让同一 Session 重进为 spectator。"
-                        + " 已对齐新 spectator 到空壳位置，并补发 Detective 状态。");
-                }
-                catch (global::System.Exception ex)
-                {
-                    Plugin.Log.LogWarning(
-                        $"[HS] TraditionalMode/Shell：#{pid} 空壳旁观转换失败 — "
-                        + (ex.InnerException ?? ex).Message);
-                }
             }
-
             return count;
         }
 
-        // ══ 房主端测试补丁：模拟远端 S_CONNECT 后的干净客户端 =════════
-
-        private static bool IsHostClient =>
-            Managers.Host != null && Managers.Host.IsHost;
-
-        private static MyPlayer _hostOldMyPlayer;
-
-        /// <summary>
-        /// 只在房主端、且本次 S_ENTER_GAME 是局内 spectator 转换时启用。
-        /// 远端客户端的正确路径是 S_CONNECT 重载 GameScene；房主场景与服务端共用，
-        /// 不能重载，所以这里只清理客户端旧 MyPlayer、跳过 Dead 的 HideAll/CloseAll，
-        /// 并恢复世界对象，用于测试空壳旁观。默认关闭。
-        /// </summary>
-        [HarmonyPatch]
-        internal static class HostShellEnterHook
+        private static bool EnterOneShell(GameRoom room, GamePlayer player)
         {
-            private static MethodBase TargetMethod() =>
-                AccessTools.Method(
-                    AccessTools.TypeByName("PacketHandler"),
-                    "Handle_S_ENTER_GAME");
+            int pid = player.PublicInfo.PlayerId;
+            HostPeerSession live = player.Session;
+            string name = player.Name;
+            string account = player.AccountID ?? live.PlayerID ?? "";
+            var owned = player.OwnedCharacterIds != null
+                ? new List<int>(player.OwnedCharacterIds)
+                : new List<int>();
+            PosInfo pos = player.PublicInfo.Pos.Clone();
+            int characterId = player.PublicInfo.CharacterId;
+            EPlayerColor color = player.Color;
+            var steamId = live.SteamId;
 
-            [HarmonyPrefix]
-            private static void Prefix(Packet packet)
+            GamePlayer ghost = null;
+            bool shellDummy = false;
+            try
             {
-                _hostShellShimActive = false;
-                if (HostShellClientShim == null || !HostShellClientShim.Value)
-                    return;
-                if (!IsHostClient)
-                    return;
-                if (!(packet?.Pkt is S_ENTER_GAME enter))
-                    return;
-                if (!enter.IsSpectator)
-                    return;
-                if (enter.GameState == EGameState.Lobby || enter.GameState == EGameState.NoneState)
-                    return;
-
-                _hostShellShimActive = true;
-            }
-
-            [HarmonyPostfix]
-            private static void Postfix()
-            {
-                if (!_hostShellShimActive)
-                    return;
-
-                _hostShellShimActive = false;
-                try
-                {
-                    // Dead() 原本会 HideAll + CloseAllInGameUI；测试补丁跳过它们后，
-                    // 这里确保世界对象（地图/设备/玩家根）和 HUD 都处于可见状态。
-                    Managers.SetActiveAllWorldObject(true);
-                    Managers.Map.SetRoomShadowCasters(true);
-                    Managers.Game.CanControl = true;
-                    Managers.Game.BroadcastSceneEvent(
-                        Define.ESceneEventType.ShowUI, (int)EGameState.Survive);
-                    Plugin.Log.LogInfo(
-                        "[HS] TraditionalMode/ShellHostShim：已清理旧 MyPlayer 并恢复世界/UI。");
-                }
-                catch (global::System.Exception ex)
+                // 1) 原 ID 变空壳。手写 IsDummy，不走 ConvertToDummy：
+                //    后者会广播 S_PLAYER_DUMMY_CHANGED（客户端名条 dummy 化 +
+                //    TryRestoreLobbyMembership），也会触发 OnDamagedEvent 掉手持物。
+                if (!SetIsDummy(player, true))
                 {
                     Plugin.Log.LogWarning(
-                        $"[HS] TraditionalMode/ShellHostShim：恢复世界/UI 失败 — {ex.Message}");
+                        "[HS] TraditionalMode/Shell：找不到 IsDummy 字段，跳过本次空壳转换。");
+                    return false;
                 }
-            }
-        }
+                shellDummy = true;
+                ShellIds.Add(pid);
 
-        /// <summary>房主测试补丁：S_ENTER_GAME 创建新 MyPlayer 后，销毁旧客户端对象。</summary>
-        [HarmonyPatch(typeof(PlayerManager), nameof(PlayerManager.Spawn), new[] { typeof(S_ENTER_GAME) })]
-        internal static class HostShellSpawnHook
-        {
-            [HarmonyPrefix]
-            private static void Prefix()
-            {
-                _hostOldMyPlayer = null;
-                if (!_hostShellShimActive)
-                    return;
-                _hostOldMyPlayer = Managers.Player.MyPlayer;
-            }
-
-            [HarmonyPostfix]
-            private static void Postfix()
-            {
-                if (!_hostShellShimActive || _hostOldMyPlayer == null)
-                    return;
-
-                MyPlayer old = _hostOldMyPlayer;
-                _hostOldMyPlayer = null;
-                MyPlayer current = Managers.Player.MyPlayer;
-                if (current == null || current == old || old.PublicInfo == null)
-                    return;
-
-                try
+                // 2) 空壳脱离真人连接；SteamId 保留（roster 人数配对用），
+                //    底层为空（被黑刀时 S_DEAD 不会误发到客户端）。
+                player.DetachSession(new HostPeerSession(null)
                 {
-                    // 只清客户端对象；服务端原 Player / 空壳不受影响。
-                    Managers.Player.Despawn(new S_LEAVE_GAME
+                    SteamId = steamId,
+                    PlayerID = account,
+                    Player = player
+                });
+                room.MarkRosterDirty();
+
+                // 3) 新 ID 幽灵：session.Player 换成幽灵，
+                //    客户端后续 C_MOVE 会直接落到它身上（服务端 HandleMove 用 session.Player）。
+                ghost = Server.ObjectUtils.CreatePlayer(live, name);
+                GhostIds.Add(ghost.PublicInfo.PlayerId);
+                ghost.IsSpectator = true;
+                ghost.Color = color;
+                ghost.OwnedCharacterIds = owned;
+                ghost.CharacterId = characterId;
+                ghost.PublicInfo.CharacterId = characterId;
+                ghost.PublicInfo.HandItemId = -1;
+                ghost.PublicInfo.State = EPlayerState.Idle;
+                ghost.PublicInfo.LookLeft = player.PublicInfo.LookLeft;
+                ghost.PublicInfo.Pos = pos.Clone();
+                ghost.PublicInfo.IsGhost = true;
+                room.Players.Add(ghost);
+                room.MarkRosterDirty();
+
+                ghost.MakeSpectatorGhost();
+                room.AlivePlayers.Remove(ghost);
+                if (!room.DeadPlayers.Contains(ghost))
+                    room.DeadPlayers.Insert(0, ghost);
+
+                // 4) 原客户端先变死亡幽灵，再发区域包：
+                //    客户端 Map.ChangeArea 对 IsAlive=false 走"只换房间、不动相机"的分支，
+                //    不会把相机抢到 CameraTargetId=0 上。
+                live.Send(new S_DEAD());
+                ghost.ChangeArea(pos, true);
+
+                // 5) 幽灵视角：补黑方标记与其他玩家实体。
+                //    必须排除空壳自己、幽灵自己、以及任何观战者：
+                //    客户端收到 S_SPAWN(空壳 ID) 会把 MyPlayer 从死亡态覆盖回空壳状态。
+                foreach (var p in room.Players)
+                {
+                    if (p?.PublicInfo == null || p == player || p == ghost)
+                        continue;
+                    if (p.IsSpectator || GhostIds.Contains(p.PublicInfo.PlayerId))
+                        continue;
+                    if (p.Color == EPlayerColor.Black || p.Color == EPlayerColor.Dark)
                     {
-                        PlayerId = old.PublicInfo.PlayerId
-                    });
+                        live.Send(new S_NOTIFY_BLACK { PlayerId = p.PublicInfo.PlayerId });
+                    }
+                    live.Send(new S_SPAWN { Player = p.PublicInfo.Clone() });
+                }
+
+                // 6) 记录映射。
+                ShellLinks.Add(new ShellLink
+                {
+                    ShellId = pid,
+                    Shell = player,
+                    Ghost = ghost,
+                    LiveSession = live,
+                    Account = account
+                });
+
+                Plugin.Log.LogInfo(
+                    $"[HS] TraditionalMode/Shell：#{pid} 保留原 ID 空壳，另建幽灵 #{ghost.PublicInfo.PlayerId}；"
+                    + "客户端走原版死亡幽灵视角（约 6 秒后恢复控制）。");
+                return true;
+            }
+            catch (global::System.Exception ex)
+            {
+                // 半转换回滚：先撤幽灵，再把原 ID 的 Session/IsDummy 还原。
+                try
+                {
+                    if (ghost != null)
+                    {
+                        ghost.Clear();
+                        room.Players.Remove(ghost);
+                        room.AlivePlayers.Remove(ghost);
+                        room.DeadPlayers.Remove(ghost);
+                        FreeGhostSeat(ghost);
+                        if (live.Player == ghost)
+                            live.Player = player;
+                    }
+                    ShellIds.Remove(pid);
+                    if (ghost?.PublicInfo != null)
+                        GhostIds.Remove(ghost.PublicInfo.PlayerId);
+                    if (shellDummy)
+                        SetIsDummy(player, false);
+                    player.DetachSession(live);
+                    live.PlayerID = account;
+                    if (live.Player == null || live.Player == ghost)
+                        live.Player = player;
+                    room.MarkRosterDirty();
+                }
+                catch (global::System.Exception rollbackEx)
+                {
+                    Plugin.Log.LogWarning(
+                        $"[HS] TraditionalMode/Shell：#{pid} 回滚失败 — {rollbackEx.Message}");
+                }
+                Plugin.Log.LogWarning(
+                    $"[HS] TraditionalMode/Shell：#{pid} 空壳旁观转换失败 — "
+                    + (ex.InnerException ?? ex).Message);
+                return false;
+            }
+        }
+
+        private static bool SetIsDummy(GamePlayer player, bool value)
+        {
+            if (IsDummyField == null || player == null)
+                return false;
+            IsDummyField.SetValue(player, value);
+            return true;
+        }
+
+        /// <summary>幽灵是 ObjectUtils.CreatePlayer 分配的临时座位；移除时必须归还，否则多局后座位耗尽。</summary>
+        private static void FreeGhostSeat(GamePlayer ghost)
+        {
+            int id = ghost?.PublicInfo?.PlayerId ?? 0;
+            if (id <= 0 || id > Server.ObjectUtils.PlayerSeatList.Count)
+                return;
+            Server.ObjectUtils.PlayerSeatList[id - 1] = false;
+        }
+
+        /// <summary>
+        /// 离开生存阶段/回大厅：把原 ID 从空壳恢复成普通玩家，移除服务端幽灵。
+        /// 不强行改 IsAlive/State：被刀的空壳保持死亡，交给原版 StartLobby 的 InitLobby 统一恢复。
+        /// </summary>
+        private static void ReleaseShells(GameRoom room, string why)
+        {
+            if (ShellLinks.Count == 0)
+                return;
+
+            foreach (var link in ShellLinks.ToList())
+            {
+                try
+                {
+                    var ghost = link.Ghost;
+                    if (ghost != null)
+                    {
+                        ghost.Clear();
+                        room?.Players?.Remove(ghost);
+                        room?.AlivePlayers?.Remove(ghost);
+                        room?.DeadPlayers?.Remove(ghost);
+                        FreeGhostSeat(ghost);
+                    }
+
+                    var shell = link.Shell;
+                    if (shell != null)
+                    {
+                        SetIsDummy(shell, false);
+                        shell.PublicInfo.IsGhost = false;
+                        if (link.LiveSession != null)
+                        {
+                            shell.DetachSession(link.LiveSession);
+                            link.LiveSession.PlayerID = link.Account ?? "";
+                            link.LiveSession.Player = shell;
+                        }
+                    }
+                    room?.MarkRosterDirty();
                 }
                 catch (global::System.Exception ex)
                 {
                     Plugin.Log.LogWarning(
-                        $"[HS] TraditionalMode/ShellHostShim：清理旧 MyPlayer 失败 — {ex.Message}");
+                        $"[HS] TraditionalMode/Shell：释放 #{link.ShellId} 失败 — {ex.Message}");
                 }
+            }
+
+            Plugin.Log.LogInfo(
+                $"[HS] TraditionalMode/Shell：{why}，已把 {ShellLinks.Count} 个空壳身份交还原 ID，"
+                + "并移除服务端幽灵。");
+            ResetShellState();
+        }
+
+        private static void ResetShellState()
+        {
+            ShellLinks.Clear();
+            ShellIds.Clear();
+            GhostIds.Clear();
+        }
+
+        /// <summary>
+        /// roster 过滤：
+        ///   · 服务端幽灵（GhostIds）从所有人名单里摘掉 —— 客户端不知道它，
+        ///     避免出现第二个自己/多一个玩家；
+        ///   · 空壳（ShellIds）的 IsDummy 对客户端报 false —— 黑方看到的就是原玩家，不是假人。
+        /// 原版 BroadcastRoster 只广播一次，无法按收件人分包；
+        /// 这里整替成"过滤后的同一份包"。
+        /// </summary>
+        [HarmonyPatch(typeof(GameRoom), nameof(GameRoom.BroadcastRoster))]
+        internal static class RosterShellHook
+        {
+            [HarmonyPrefix]
+            private static bool Prefix(GameRoom __instance)
+            {
+                if (__instance == null || (ShellIds.Count == 0 && GhostIds.Count == 0))
+                    return true;
+                if (__instance.IsMigrating)
+                    return false;   // 原版守卫：迁移期间静默不发
+
+                // 直接复用原版包（保留 Ping/名字/账号等全部字段），再按需过滤/改写。
+                var pkt = __instance.BuildRosterPacket();
+                for (int i = pkt.Entries.Count - 1; i >= 0; i--)
+                {
+                    int id = pkt.Entries[i].PlayerId;
+                    if (GhostIds.Contains(id))
+                    {
+                        pkt.Entries.RemoveAt(i);
+                        continue;
+                    }
+                    if (ShellIds.Contains(id))
+                        pkt.Entries[i].IsDummy = false;   // 黑方看到的是原玩家，不是假人
+                }
+                __instance.Broadcast(pkt);
+                return false;
             }
         }
 
         /// <summary>
-        /// 房主测试补丁：局内 spectator 的 Dead() 跳过 HideAll/CloseAllInGameUI，
-        /// 保留 HUD/场景；其余死亡逻辑照常执行。
+        /// 服务端幽灵是 IsAlive=false；原版 Player.Move / GameRoom.HandleMove 在 !IsAlive 时
+        /// 不会 ChangeArea，而且会给客户端广播 S_MOVE（客户端并不知道这个幽灵 ID，
+        /// 只会污染回放快照）。这里整替幽灵的移动：只更新服务端位置 + 区域包，不广播。
         /// </summary>
-        [HarmonyPatch(typeof(GameManagerEX), nameof(GameManagerEX.Dead))]
-        internal static class HostShellDeadHook
+        [HarmonyPatch(typeof(GameRoom), nameof(GameRoom.HandleMove), new[] { typeof(GamePlayer), typeof(C_MOVE) })]
+        internal static class GhostAreaHook
         {
             [HarmonyPrefix]
-            private static bool Prefix()
+            private static bool Prefix(GamePlayer player, C_MOVE pkt)
             {
-                if (!_hostShellShimActive)
+                if (player?.PublicInfo == null || pkt?.Pos == null)
+                    return true;
+                if (!GhostIds.Contains(player.PublicInfo.PlayerId))
                     return true;
 
-                var gm = Managers.Game;
-                gm.IsAlive = false;
-                gm.CanControl = false;
-                MyPlayer my = Managers.Player.MyPlayer;
-                if (my != null)
-                {
-                    my.Refresh();
-                    my.InteractDevice = null;
-                    Managers.Device.ClearContactOperatingDoor();
-                    my.HidePlayer(true);
-                    my.NameTag.gameObject.SetActive(false);
-                    my.ClearArrows();
-                    my.CancelAllInteract();
-                    gm.CameraTarget = my;
-                }
-                gm.IsSubmitProposition = true;
-                Managers.Voice?.SetVoiceChannel(Define.EVoiceChannelType.None);
+                PosInfo pos = AreaManager.Instance.ClampToMapBounds(pkt.Pos);
+                player.PublicInfo.Pos = pos;
+                player.PublicInfo.LookLeft = pkt.LookLeft;
+                player.Velocity = pkt.Velocity;
+                player.IsMove = pkt.IsMove;
+                player.ChangeArea(pos, false);
                 return false;
             }
         }
