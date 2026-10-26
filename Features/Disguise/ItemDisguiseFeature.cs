@@ -48,6 +48,13 @@ namespace HideAndSeek.Features.Disguise
             Min = 1f, Max = 10f)]
         public static ConfigEntry<int> StandSeconds;
 
+        [ConfigField("All",
+            "启用范围（段开关 Enabled 仍是总开关）：\n" +
+            "All = 经典局与非经典局都启用\n" +
+            "ClassicOnly = 只在经典/传统模式局启用（非经典局关闭）\n" +
+            "NonClassicOnly = 只在非经典局启用（经典局关闭）")]
+        public static ConfigEntry<string> EnableRounds;
+
         [ConfigField(450f,
             "黑方/其他玩家按 E 翻出伪装的最大距离。",
             Min = 100f, Max = 1000f)]
@@ -160,12 +167,33 @@ namespace HideAndSeek.Features.Disguise
             && GameRoom.Instance != null
             && GameRoom.Instance.State == EGameState.Survive;
 
+        /// <summary>
+        /// 本局是否允许物品伪装。
+        /// 经典局判定复用 TraditionalModeFeature.ActiveThisRound（开局锁存）。
+        /// </summary>
+        private static bool EnabledThisRound
+        {
+            get
+            {
+                if (!Active)
+                    return false;
+
+                string mode = EnableRounds?.Value?.Trim();
+                bool classic = TraditionalModeFeature.ActiveThisRound;
+                if (string.Equals(mode, "ClassicOnly", global::System.StringComparison.OrdinalIgnoreCase))
+                    return classic;
+                if (string.Equals(mode, "NonClassicOnly", global::System.StringComparison.OrdinalIgnoreCase))
+                    return !classic;
+                return true;
+            }
+        }
+
         // ══ 生命周期 ══════════════════════════════════════════════════
 
         /// <summary>地面物品进背包后开始计时。只处理白方、存活、非 Hide/Sit。</summary>
         private static void BeginArming(GamePlayer player)
         {
-            if (!Active || player == null || player.PublicInfo == null)
+            if (!EnabledThisRound || player == null || player.PublicInfo == null)
                 return;
             if (!player.IsAlive || player.IsSpectator || player.IsDummy)
                 return;
@@ -444,6 +472,8 @@ namespace HideAndSeek.Features.Disguise
             {
                 if (player == null)
                     return true;
+                if (!EnabledThisRound)
+                    return true;
 
                 if (ByFakeId.TryGetValue(itemId, out DisguiseState st))
                 {
@@ -555,7 +585,7 @@ namespace HideAndSeek.Features.Disguise
             [HarmonyPrefix]
             private static bool Prefix(GamePlayer player, C_MOVE pkt)
             {
-                if (!Active || player == null || pkt == null)
+                if (!EnabledThisRound || player == null || pkt == null)
                     return true;
                 if (!ByPlayer.TryGetValue(player.PublicInfo.PlayerId, out DisguiseState st))
                     return true;
@@ -611,7 +641,7 @@ namespace HideAndSeek.Features.Disguise
             [HarmonyPostfix]
             private static void Postfix()
             {
-                if (!Active)
+                if (!EnabledThisRound)
                 {
                     ClearAll();
                     return;
