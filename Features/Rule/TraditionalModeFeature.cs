@@ -544,8 +544,8 @@ namespace HideAndSeek.Features.Rule
                 int pid = player.PublicInfo.PlayerId;
                 try
                 {
-                    // 伪装状态先清掉；否则假物品 / KeepItemOnHide 会挂到空壳上。
-                    ItemDisguiseFeature.ForceRevealForShell(player);
+                    // 已完成的伪装保留给原空壳（黑方 E 才现形）；只取消未完成的 Arming。
+                    ItemDisguiseFeature.PrepareForShell(player);
 
                     string name = player.Name;
                     string account = player.AccountID;

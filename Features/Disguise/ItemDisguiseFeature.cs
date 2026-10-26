@@ -124,10 +124,12 @@ namespace HideAndSeek.Features.Disguise
             new Dictionary<int, DisguiseState>();
 
         /// <summary>
-        /// 传统模式「空壳旁观」要把白方原始 Player 转成 dummy 空壳；
-        /// 转换前先清掉伪装状态，否则假物品/KeepItemOnHide 会挂在一个即将变成旁观者的 Player 上。
+        /// 传统模式「空壳旁观」把原 Player 继承成 dummy 空壳前的准备：
+        ///   · 已完成的伪装保留：假物品/KeepItemOnHide/State=Hide 全部留给原空壳，
+        ///     黑方按 E 才现形，不能因为切阶段白送一次现形；
+        ///   · 尚未完成的 Arming 取消：它还没有假物品，继续蹲下去会在空壳上突然变物品。
         /// </summary>
-        internal static void ForceRevealForShell(GamePlayer player)
+        internal static void PrepareForShell(GamePlayer player)
         {
             if (player?.PublicInfo == null)
                 return;
@@ -137,9 +139,9 @@ namespace HideAndSeek.Features.Disguise
                 return;
 
             if (st.HasFake)
-                Reveal(st, "shell");
-            else
-                RemoveState(st);
+                return;
+
+            RemoveState(st);
         }
 
         private static readonly Dictionary<int, float> CooldownUntil =
