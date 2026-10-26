@@ -670,8 +670,10 @@ namespace HideAndSeek.Features.Rule
 
                 ghost.MakeSpectatorGhost();
                 room.AlivePlayers.Remove(ghost);
-                if (!room.DeadPlayers.Contains(ghost))
-                    room.DeadPlayers.Insert(0, ghost);
+                // 刻意不加入 DeadPlayers：空壳被刀时 OnDead 的 EnterGhostVisibility 会把
+                // 死者的 S_SPAWN 发给 DeadPlayers，而 ghost.Session 就是原客户端 session ⇒
+                // 客户端会收到“自己的空壳”S_SPAWN，把 MyPlayer 加进 Players 并覆盖 State。
+                // ghost 只用于承载 session/移动/区域，不需要参与幽灵可见性。
 
                 // 4) 原客户端先变死亡幽灵，再发区域包：
                 //    客户端 Map.ChangeArea 对 IsAlive=false 走"只换房间、不动相机"的分支，
