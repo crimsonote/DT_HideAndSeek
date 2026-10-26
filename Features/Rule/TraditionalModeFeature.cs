@@ -68,6 +68,11 @@ namespace HideAndSeek.Features.Rule
             "空壳可被黑刀、计入白方存活；关闭则沿用 Stop 冻结。")]
         public static ConfigEntry<bool> ShellSpectator;
 
+        [ConfigField(false,
+            "房主端测试补丁（仅 host，默认关闭）：局内 spectator 的 S_ENTER_GAME 本来应配合 S_CONNECT 重载场景；" +
+            "房主不能重载共享场景，这里只做客户端清旧 MyPlayer/跳过 HideAll/恢复世界对象，用于测试空壳旁观。")]
+        public static ConfigEntry<bool> HostShellClientShim;
+
         // ══ 状态 ══════════════════════════════════════════════════════
 
         private enum Phase
@@ -99,6 +104,9 @@ namespace HideAndSeek.Features.Rule
 
         /// <summary>是否已经给白方发过指向黑方的箭头。</summary>
         private static bool _arrowSent;
+
+        /// <summary>房主端测试补丁：当前这次 S_ENTER_GAME 是局内 spectator 转换。</summary>
+        private static bool _hostShellShimActive;
 
         /// <summary>本模式施加了 Stop 的白方；归零/换阶段时逐个撤销。</summary>
         private static readonly List<GamePlayer> FrozenWhites = new List<GamePlayer>();
@@ -616,6 +624,9 @@ namespace HideAndSeek.Features.Rule
                     HostPeerSession spectatorSession = spectator.Session;
                     room.PushAfter(300, () =>
                     {
+                        // 房主测试补丁自己负责客户端 UI；不再发 Detective 状态包。
+                        if (HostShellClientShim != null && HostShellClientShim.Value)
+                            return;
                         try
                         {
                             spectatorSession?.Send(new S_CHANGE_GAME_STATE
@@ -631,6 +642,8 @@ namespace HideAndSeek.Features.Rule
                     });
                     room.PushAfter(900, () =>
                     {
+                        if (HostShellClientShim != null && HostShellClientShim.Value)
+                            return;
                         try
                         {
                             spectatorSession?.Send(new S_FADE_IN());
@@ -656,6 +669,147 @@ namespace HideAndSeek.Features.Rule
             }
 
             return count;
+        }
+
+        // ══ 房主端测试补丁：模拟远端 S_CONNECT 后的干净客户端 =════════
+
+        private static bool IsHostClient =>
+            Managers.Host != null && Managers.Host.IsHost;
+
+        private static MyPlayer _hostOldMyPlayer;
+
+        /// <summary>
+        /// 只在房主端、且本次 S_ENTER_GAME 是局内 spectator 转换时启用。
+        /// 远端客户端的正确路径是 S_CONNECT 重载 GameScene；房主场景与服务端共用，
+        /// 不能重载，所以这里只清理客户端旧 MyPlayer、跳过 Dead 的 HideAll/CloseAll，
+        /// 并恢复世界对象，用于测试空壳旁观。默认关闭。
+        /// </summary>
+        [HarmonyPatch]
+        internal static class HostShellEnterHook
+        {
+            private static MethodBase TargetMethod() =>
+                AccessTools.Method(
+                    AccessTools.TypeByName("PacketHandler"),
+                    "Handle_S_ENTER_GAME");
+
+            [HarmonyPrefix]
+            private static void Prefix(Packet packet)
+            {
+                _hostShellShimActive = false;
+                if (HostShellClientShim == null || !HostShellClientShim.Value)
+                    return;
+                if (!IsHostClient)
+                    return;
+                if (!(packet?.Pkt is S_ENTER_GAME enter))
+                    return;
+                if (!enter.IsSpectator)
+                    return;
+                if (enter.GameState == EGameState.Lobby || enter.GameState == EGameState.NoneState)
+                    return;
+
+                _hostShellShimActive = true;
+            }
+
+            [HarmonyPostfix]
+            private static void Postfix()
+            {
+                if (!_hostShellShimActive)
+                    return;
+
+                _hostShellShimActive = false;
+                try
+                {
+                    // Dead() 原本会 HideAll + CloseAllInGameUI；测试补丁跳过它们后，
+                    // 这里确保世界对象（地图/设备/玩家根）和 HUD 都处于可见状态。
+                    Managers.SetActiveAllWorldObject(true);
+                    Managers.Map.SetRoomShadowCasters(true);
+                    Managers.Game.CanControl = true;
+                    Managers.Game.BroadcastSceneEvent(
+                        Define.ESceneEventType.ShowUI, (int)EGameState.Survive);
+                    Plugin.Log.LogInfo(
+                        "[HS] TraditionalMode/ShellHostShim：已清理旧 MyPlayer 并恢复世界/UI。");
+                }
+                catch (global::System.Exception ex)
+                {
+                    Plugin.Log.LogWarning(
+                        $"[HS] TraditionalMode/ShellHostShim：恢复世界/UI 失败 — {ex.Message}");
+                }
+            }
+        }
+
+        /// <summary>房主测试补丁：S_ENTER_GAME 创建新 MyPlayer 后，销毁旧客户端对象。</summary>
+        [HarmonyPatch(typeof(PlayerManager), nameof(PlayerManager.Spawn), new[] { typeof(S_ENTER_GAME) })]
+        internal static class HostShellSpawnHook
+        {
+            [HarmonyPrefix]
+            private static void Prefix()
+            {
+                _hostOldMyPlayer = null;
+                if (!_hostShellShimActive)
+                    return;
+                _hostOldMyPlayer = Managers.Player.MyPlayer;
+            }
+
+            [HarmonyPostfix]
+            private static void Postfix()
+            {
+                if (!_hostShellShimActive || _hostOldMyPlayer == null)
+                    return;
+
+                MyPlayer old = _hostOldMyPlayer;
+                _hostOldMyPlayer = null;
+                MyPlayer current = Managers.Player.MyPlayer;
+                if (current == null || current == old || old.PublicInfo == null)
+                    return;
+
+                try
+                {
+                    // 只清客户端对象；服务端原 Player / 空壳不受影响。
+                    Managers.Player.Despawn(new S_LEAVE_GAME
+                    {
+                        PlayerId = old.PublicInfo.PlayerId
+                    });
+                }
+                catch (global::System.Exception ex)
+                {
+                    Plugin.Log.LogWarning(
+                        $"[HS] TraditionalMode/ShellHostShim：清理旧 MyPlayer 失败 — {ex.Message}");
+                }
+            }
+        }
+
+        /// <summary>
+        /// 房主测试补丁：局内 spectator 的 Dead() 跳过 HideAll/CloseAllInGameUI，
+        /// 保留 HUD/场景；其余死亡逻辑照常执行。
+        /// </summary>
+        [HarmonyPatch(typeof(GameManagerEX), nameof(GameManagerEX.Dead))]
+        internal static class HostShellDeadHook
+        {
+            [HarmonyPrefix]
+            private static bool Prefix()
+            {
+                if (!_hostShellShimActive)
+                    return true;
+
+                var gm = Managers.Game;
+                gm.IsAlive = false;
+                gm.CanControl = false;
+                MyPlayer my = Managers.Player.MyPlayer;
+                if (my != null)
+                {
+                    my.Refresh();
+                    my.InteractDevice = null;
+                    Managers.Device.ClearContactOperatingDoor();
+                    my.HidePlayer(true);
+                    my.NameTag.gameObject.SetActive(false);
+                    my.ClearArrows();
+                    my.CancelAllInteract();
+                    gm.CameraTarget = my;
+                }
+                gm.IsSubmitProposition = true;
+                Managers.Voice?.SetVoiceChannel(Define.EVoiceChannelType.None);
+                return false;
+            }
         }
 
         private static void FreezeWhites(GameRoom room, float targetRemain)
