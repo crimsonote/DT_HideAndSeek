@@ -494,7 +494,13 @@ namespace HideAndSeek.Features.Disguise
                 }
 
                 if (IsDisguised(player))
-                    return false;
+                {
+                    // 真实地面物品：先解除伪装，再让原版正常拾取。
+                    // 不能继续 return false —— 客户端会先预测拾取，服务端拒绝后无法回滚。
+                    if (ByPlayer.TryGetValue(player.PublicInfo.PlayerId, out DisguiseState acqSt))
+                        Reveal(acqSt, "acquire");
+                    return true;
+                }
 
                 return true;
             }
@@ -521,9 +527,14 @@ namespace HideAndSeek.Features.Disguise
                 if (player?.PublicInfo == null)
                     return true;
                 if (IsDisguised(player))
-                    return false;
-                // 空壳旁观转换期间，Arming 的手持物必须保留：
-                // ConvertToDummy 会走 OnDamagedEvent → DropItem；丢了 Hand 就完不成伪装。
+                {
+                    // 伪装是“持有物品并静止”换来的；丢弃手持物必须真正结束伪装，
+                    // 否则客户端已经本地丢掉、服务端还保留 Hand/伪装 ⇒ 状态不同步。
+                    if (ByPlayer.TryGetValue(player.PublicInfo.PlayerId, out DisguiseState dropSt))
+                        Reveal(dropSt, "drop");
+                    return true;   // 解除后让原版真正把 Hand 丢到地上
+                }
+
                 return !ShellArmingIds.Contains(player.PublicInfo.PlayerId);
             }
         }
