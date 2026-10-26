@@ -843,6 +843,76 @@ namespace HideAndSeek.Features.Rule
         }
 
         /// <summary>
+        /// 把真实空壳的服务端状态/手持物同步到本人客户端的视觉空壳。
+        /// 伪装会使空壳 State=Hide（客户端 PlayerStealth），解除后回 Idle；
+        /// 不补这一步，视觉壳会一直停在透明状态。
+        /// </summary>
+        internal static void SyncVisualShell(GamePlayer shell, string reason)
+        {
+            if (shell?.PublicInfo == null)
+                return;
+
+            ShellLink link = null;
+            for (int i = 0; i < ShellLinks.Count; i++)
+            {
+                var item = ShellLinks[i];
+                if (item.Shell == shell || item.ShellId == shell.PublicInfo.PlayerId)
+                {
+                    link = item;
+                    break;
+                }
+            }
+            if (link?.Visual?.PublicInfo == null || link.LiveSession == null || !link.Visual.IsAlive)
+                return;
+
+            bool changed = false;
+            if (link.Visual.PublicInfo.State != shell.PublicInfo.State)
+            {
+                link.Visual.PublicInfo.State = shell.PublicInfo.State;
+                link.LiveSession.Send(new S_MODIFY_PLAYER
+                {
+                    PlayerId = link.VisualId,
+                    Type = EModifyPlayerEvent.ChangePlayerState,
+                    Value = (int)shell.PublicInfo.State
+                });
+                changed = true;
+            }
+
+            if (link.Visual.PublicInfo.HandItemId != shell.PublicInfo.HandItemId)
+            {
+                link.Visual.PublicInfo.HandItemId = shell.PublicInfo.HandItemId;
+                link.LiveSession.Send(new S_MODIFY_PLAYER
+                {
+                    PlayerId = link.VisualId,
+                    Type = EModifyPlayerEvent.ChangeHandItem,
+                    Value = shell.PublicInfo.HandItemId
+                });
+                changed = true;
+            }
+
+            if (changed)
+            {
+                Plugin.Log.LogInfo(
+                    $"[HS] TraditionalMode/Shell：视觉空壳 #{link.VisualId} 同步 "
+                    + $"state={shell.PublicInfo.State} hand={shell.PublicInfo.HandItemId}（{reason}）。");
+            }
+        }
+
+        /// <summary>空壳状态可能由伪装/丢弃/拾取改变，tick 兜底同步视觉壳。</summary>
+        [HarmonyPatch(typeof(GameRoom), "SurvivalTick")]
+        internal static class ShellVisualTickHook
+        {
+            [HarmonyPostfix]
+            private static void Postfix()
+            {
+                if (ShellLinks.Count == 0)
+                    return;
+                for (int i = 0; i < ShellLinks.Count; i++)
+                    SyncVisualShell(ShellLinks[i].Shell, "tick");
+            }
+        }
+
+        /// <summary>
         /// 离开生存阶段/回大厅：把原 ID 从空壳恢复成普通玩家，移除服务端幽灵。
         /// 不强行改 IsAlive/State：被刀的空壳保持死亡，交给原版 StartLobby 的 InitLobby 统一恢复。
         /// </summary>

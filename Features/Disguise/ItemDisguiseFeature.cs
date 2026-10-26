@@ -103,6 +103,12 @@ namespace HideAndSeek.Features.Disguise
             Min = 0f, Max = 2f)]
         public static ConfigEntry<float> MoveRevealGrace;
 
+        [ConfigField(0.3f,
+            "伪装状态下移动速度上限系数（0.3 = 原速的 30%）。仅在 RevealOnMove=false、"
+            + "移动不解除伪装时生效；0.1~1.0，1.0 表示不限制。",
+            Min = 0.1f, Max = 1f)]
+        public static ConfigEntry<float> MaxMoveSpeedFactor;
+
         // ══ 状态 ══════════════════════════════════════════════════════
 
         private const int FakeIdBase = -1000000;
@@ -122,6 +128,7 @@ namespace HideAndSeek.Features.Disguise
             public float NextGhost;
             public float MoveCheckAfter;
             public bool PrevKeepItemOnHide;
+            public float PrevSpeed;
         }
 
         private static readonly Dictionary<int, DisguiseState> ByPlayer =
@@ -260,6 +267,7 @@ namespace HideAndSeek.Features.Disguise
             }
 
             st.PrevKeepItemOnHide = player.KeepItemOnHide;
+            st.PrevSpeed = player.PrivateInfo?.Speed ?? 0f;
             st.FakeId = FakeIdBase - st.PlayerId;
             st.HasFake = true;
             ShellArmingIds.Remove(st.PlayerId);
@@ -271,6 +279,8 @@ namespace HideAndSeek.Features.Disguise
 
             // 骗本人客户端：让它以为自己是 Idle，这样它会真实移动并发送 C_MOVE。
             SendLocalNormal(player);
+            ApplyDisguiseSpeed(st);
+            TraditionalModeFeature.SyncVisualShell(player, "disguise");
 
             CreateFakeDevice(st);
             ByFakeId[st.FakeId] = st;
@@ -358,17 +368,20 @@ namespace HideAndSeek.Features.Disguise
             RemoveFake(st);
 
             GamePlayer player = st.Player;
-            if (player != null && player.Session != null)
+            if (player != null)
             {
-                // ⚠ 顺序不能反：必须在 KeepItemOnHide 仍为 true 时切 Idle，
-                // 否则 EndState(Hide) 会把刚保住的手持物掉出来。
+                // 服务端状态必须恢复，即使空壳的 Session 已置空（黑方 E 翻出时）。
+                // 只有 Move（需要真实 session 发包）受 session 限制。
                 if (player.IsAlive && player.State == EPlayerState.Hide)
                     player.State = EPlayerState.Idle;
 
                 player.KeepItemOnHide = st.PrevKeepItemOnHide;
+                RestoreSpeed(st);
 
-                if (player.IsAlive)
+                if (player.IsAlive && player.Session != null)
                     player.Move(player.PublicInfo.Pos);
+
+                TraditionalModeFeature.SyncVisualShell(player, "reveal");
             }
 
             CooldownUntil[pid] = UnityEngine.Time.time + ReDisguiseCooldown.Value;
@@ -387,7 +400,11 @@ namespace HideAndSeek.Features.Disguise
             ShellArmingIds.Remove(st.PlayerId);
             RemoveFake(st);
             if (st.Player != null)
+            {
                 st.Player.KeepItemOnHide = st.PrevKeepItemOnHide;
+                RestoreSpeed(st);
+                TraditionalModeFeature.SyncVisualShell(st.Player, "remove-state");
+            }
         }
 
         private static void ClearAll()
@@ -400,12 +417,13 @@ namespace HideAndSeek.Features.Disguise
             {
                 RemoveFake(st);
                 GamePlayer player = st.Player;
-                if (player != null && player.Session != null)
+                if (player != null)
                 {
                     if (player.IsAlive && player.State == EPlayerState.Hide)
                         player.State = EPlayerState.Idle;
                     player.KeepItemOnHide = st.PrevKeepItemOnHide;
                 }
+                RestoreSpeed(st);
             }
 
             ByPlayer.Clear();
@@ -421,6 +439,38 @@ namespace HideAndSeek.Features.Disguise
                 Type = EModifyPlayerEvent.ChangePlayerState,
                 Value = (int)EPlayerState.Idle
             });
+        }
+
+        /// <summary>伪装期间降速：只改客户端 PrivateInfo.Speed，不解除伪装。</summary>
+        private static void ApplyDisguiseSpeed(DisguiseState st)
+        {
+            if (st?.Player == null || st.PrevSpeed <= 0f || RevealOnMove.Value)
+                return;
+            float target = st.PrevSpeed * MaxMoveSpeedFactor.Value;
+            SetSpeed(st.Player, target);
+        }
+
+        /// <summary>解除伪装/死亡/回大厅时恢复原速度。</summary>
+        private static void RestoreSpeed(DisguiseState st)
+        {
+            if (st?.Player == null || st.PrevSpeed <= 0f)
+                return;
+            SetSpeed(st.Player, st.PrevSpeed);
+        }
+
+        private static void SetSpeed(GamePlayer player, float speed)
+        {
+            if (player?.PublicInfo == null || player.PrivateInfo == null)
+                return;
+            player.PrivateInfo.Speed = speed;
+            if (player.Session != null && player.IsAlive)
+            {
+                player.Session.Send(new S_MODIFY_MY_PLAYER
+                {
+                    Type = EModifyMyPlayerEvent.ChangeSpeed,
+                    Value = speed
+                });
+            }
         }
 
         /// <summary>自嗨虚影：只发给本人，客户端会把它挂到 MyPlayer 身上。</summary>
