@@ -268,6 +268,25 @@ namespace HideAndSeek.Features.Rule
         }
 
         /// <summary>
+        /// 回大厅速度复位：死亡/旁观会把 PrivateInfo.Speed 设成 840（GHOST_SPEED），
+        /// 原版 InitLobby 不恢复它 ⇒ 同一个 MyPlayer 带着 840 进大厅，表现为“大厅速度过高”。
+        /// 这里统一恢复到开局速度 560（Define.INIT_SPEED）；空壳旁观和普通死亡幽灵都会命中。
+        /// </summary>
+        [HarmonyPatch(typeof(GamePlayer), nameof(GamePlayer.InitLobby))]
+        internal static class LobbySpeedResetHook
+        {
+            [HarmonyPostfix]
+            private static void Postfix(GamePlayer __instance)
+            {
+                if (__instance?.PrivateInfo == null)
+                    return;
+                __instance.PrivateInfo.Speed = Define.INIT_SPEED;
+                if (__instance.Session != null)
+                    __instance.SendChangeSpeed();
+            }
+        }
+
+        /// <summary>
         /// 进入结算：阶段切换已完成，先把原 ID 交还、移除幽灵，
         /// 让结算列表里只出现原 ID 玩家，而不是空壳 + 幽灵两份。
         /// </summary>
