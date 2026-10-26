@@ -104,8 +104,8 @@ namespace HideAndSeek.Features.Disguise
         public static ConfigEntry<float> MoveRevealGrace;
 
         [ConfigField(0.3f,
-            "伪装状态下移动速度上限系数（0.3 = 原速的 30%）。仅在 RevealOnMove=false、"
-            + "移动不解除伪装时生效；0.1~1.0，1.0 表示不限制。",
+            "伪装状态下的移动速度上限系数（0.3 = 原速的 30%）。0.1~1.0，1.0 表示不限制；"
+            + "解除伪装/死亡/回大厅时恢复原速度。",
             Min = 0.1f, Max = 1f)]
         public static ConfigEntry<float> MaxMoveSpeedFactor;
 
@@ -444,7 +444,7 @@ namespace HideAndSeek.Features.Disguise
         /// <summary>伪装期间降速：只改客户端 PrivateInfo.Speed，不解除伪装。</summary>
         private static void ApplyDisguiseSpeed(DisguiseState st)
         {
-            if (st?.Player == null || st.PrevSpeed <= 0f || RevealOnMove.Value)
+            if (st?.Player == null || st.PrevSpeed <= 0f)
                 return;
             float target = st.PrevSpeed * MaxMoveSpeedFactor.Value;
             SetSpeed(st.Player, target);
