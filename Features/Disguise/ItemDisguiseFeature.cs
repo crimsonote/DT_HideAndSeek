@@ -123,6 +123,25 @@ namespace HideAndSeek.Features.Disguise
         private static readonly Dictionary<int, DisguiseState> ByFakeId =
             new Dictionary<int, DisguiseState>();
 
+        /// <summary>
+        /// 传统模式「空壳旁观」要把白方原始 Player 转成 dummy 空壳；
+        /// 转换前先清掉伪装状态，否则假物品/KeepItemOnHide 会挂在一个即将变成旁观者的 Player 上。
+        /// </summary>
+        internal static void ForceRevealForShell(GamePlayer player)
+        {
+            if (player?.PublicInfo == null)
+                return;
+
+            int pid = player.PublicInfo.PlayerId;
+            if (!ByPlayer.TryGetValue(pid, out DisguiseState st))
+                return;
+
+            if (st.HasFake)
+                Reveal(st, "shell");
+            else
+                RemoveState(st);
+        }
+
         private static readonly Dictionary<int, float> CooldownUntil =
             new Dictionary<int, float>();
 

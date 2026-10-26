@@ -1,4 +1,5 @@
 ﻿using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using BepInEx.Configuration;
 using Google.Protobuf;
@@ -6,6 +7,7 @@ using HarmonyLib;
 using Protocol;
 using Server.Game;
 using HideAndSeek.Core;
+using HideAndSeek.Features.Disguise;
 using HideAndSeek.Game;
 using GamePlayer = Server.Game.Player;
 
@@ -18,8 +20,8 @@ namespace HideAndSeek.Features.Rule
     ///   ① 黑方**第一次**拿到刀 ⇒ 立刻冻结黑方 N 秒（默认 30），并把倒计时剩余时间设为 N 秒。
     ///      这一帧是「白方的躲藏准备时间」：黑方在数数，白方可以自由躲。
     ///   ② 第一段倒计时**不真正结束**：在剩余 1 秒时就切换到第二段（避免归 0 触发客户端问题），
-    ///      把倒计时重置为「初始限制时间」，并冻结**全体白方**直到这段倒计时结束。
-    ///      第二段是「黑方的寻找时间」：白方不能动，黑方搜索。
+    ///      把倒计时重置为「初始限制时间」，进入「黑方的寻找时间」。
+    ///      默认空壳旁观：真人变幽灵、原位置留 dummy 空壳；关闭后冻结全体白方。
     ///   ③ 第二段归零后走原版/本仓既有的胜负判定（其他判定不变）。
     ///   ④ 本局只重置一次；黑方之后掉刀再捡不再触发。
     ///   ⑤ 任务完成、黑方击杀都**不再改变倒计时**（任务仍推进进度，只是不加/减时间）。
@@ -29,17 +31,16 @@ namespace HideAndSeek.Features.Rule
     /// 实现要点：
     ///   · 状态在 <c>StartSurvive</c> 一次性锁存（设置页只在大厅可改），
     ///     所以不存在「局内热切换」导致的活动状态清理问题；关总开关 <c>HS_Mode</c> 仍即时生效。
-    ///   · 白方冻结用 `EBuffType.Stop`（只锁操作，不 `CancelAllInteract`）——
-    ///     躲进柜子的白方不会被弹出来；黑方计数用 `EBuffType.TheWorld`（灰屏时停观感）。
-    ///   · 白方的 Stop 用「超长时长 + 到点手动 RemoveBuffForce」实现「直到倒计时结束」：
-    ///     若倒计时被快照恢复等外部原因延长，冻结仍在；归零时由 Postfix 统一撤销。
+    ///   · 旧冻结用 `EBuffType.Stop`（只锁操作，不 `CancelAllInteract`）；
+    ///     默认空壳旁观改为 ConvertToDummy + 同一 Session 重进 spectator。
+    ///     黑方计数仍用 `EBuffType.TheWorld`（灰屏时停观感）。
     ///   · 第一段在 `RemainTime &lt;= 1` 时切换；`SurvivalTick` 是自续约的，
     ///     所以 Prefix 里**只改 RemainTime、返回 true**，绝不 `return false` 阻断循环。
     ///     并钉 `Priority.First` 抢在 `WhiteWinFeature`（默认优先级）之前。
     /// </summary>
     [PatchFeature(
         section: "TraditionalMode",
-        description: "传统模式：黑方拿刀后等待 N 秒（冻结黑方、倒计时设为 N），随后把倒计时重置为初始限制并冻结白方至本轮结束；只重置一次，任务与击杀不再改变倒计时。",
+        description: "传统模式：黑方拿刀后等待 N 秒（冻结黑方、倒计时设为 N），随后把倒计时重置为初始限制并进入黑找阶段（默认空壳旁观，可关回 Stop 冻结）；只重置一次，任务与击杀不再改变倒计时。",
         defaultEnabled: true,
         side: FeatureSide.Host)]
     internal static class TraditionalModeFeature
@@ -61,6 +62,11 @@ namespace HideAndSeek.Features.Rule
             "倒计时剩余 30 秒时提前结束本局（实际在剩余 31 秒归零，避开客户端最后 30 秒的项圈警报闪烁）。" +
             "只在本模式生效；会少打约 30 秒。默认关闭。")]
         public static ConfigEntry<bool> EndAtThirty;
+
+        [ConfigField(true,
+            "空壳旁观（实验）：黑找阶段把白方真人切成旁观幽灵，原 Player 继承为 dummy 空壳留在原地。" +
+            "空壳可被黑刀、计入白方存活；关闭则沿用 Stop 冻结。")]
+        public static ConfigEntry<bool> ShellSpectator;
 
         // ══ 状态 ══════════════════════════════════════════════════════
 
@@ -112,8 +118,8 @@ namespace HideAndSeek.Features.Rule
         internal static bool ActiveThisRound => !ModeRuntime.Bypass && _latched;
 
         /// <summary>
-        /// 第二段「黑方寻找」是否已经开始。白方已被 Stop 冻结。
-        /// 物品伪装用它做兼容：冻结期间不新进入伪装，但已经完成的伪装必须保留。
+        /// 第二段「黑方寻找」是否已经开始。
+        /// 物品伪装用它做兼容：黑找期间不新进入伪装；空壳旁观转换前会强制清掉伪装。
         /// </summary>
         internal static bool IsFrozenPhase => ActiveThisRound && _phase == Phase.Search;
 
@@ -494,11 +500,100 @@ namespace HideAndSeek.Features.Rule
             // 黑方的计数时停到此结束（即使 TheWorld 还剩不到 1 秒也一并清掉）。
             _black?.BuffComponent?.RemoveBuffForce(EBuffType.TheWorld);
 
-            FreezeWhites(room, target);
+            if (ShellSpectator != null && ShellSpectator.Value)
+            {
+                int shells = EnterShellSearch(room);
+                Plugin.Log.LogInfo(
+                    $"[HS] TraditionalMode：计数结束 ⇒ 倒计时重置为 {target:F0} 秒，"
+                    + $"空壳旁观模式已处理 {shells} 名白方（黑方开始寻找）。");
+            }
+            else
+            {
+                FreezeWhites(room, target);
+                Plugin.Log.LogInfo(
+                    $"[HS] TraditionalMode：计数结束 ⇒ 倒计时重置为 {target:F0} 秒，"
+                    + $"已冻结 {FrozenWhites.Count} 名白方至本轮结束（黑方开始寻找）。");
+            }
+        }
 
-            Plugin.Log.LogInfo(
-                $"[HS] TraditionalMode：计数结束 ⇒ 倒计时重置为 {target:F0} 秒，"
-                + $"已冻结 {FrozenWhites.Count} 名白方至本轮结束（黑方开始寻找）。");
+        /// <summary>
+        /// 空壳旁观：白方真人原 Player 先 ConvertToDummy 继承为空壳，
+        /// 再让同一 Session 走原版 HandleEnterPlayer 的局内重进分支，
+        /// 生成新 spectator Player（新 id）并调用 EnterSpectator / EnterGhostVisibility。
+        ///
+        /// 这样：
+        ///   · 空壳保留原 id/座位/名字/位置，可被黑刀、计入白方存活；
+        ///   · 真人客户端变新 spectator，幽灵互看走原版；
+        ///   · 不真的断网。
+        /// </summary>
+        private static int EnterShellSearch(GameRoom room)
+        {
+            if (room?.Players == null)
+                return 0;
+
+            int count = 0;
+            foreach (var player in room.Players.ToList())
+            {
+                if (player?.PublicInfo == null || player.Session == null)
+                    continue;
+                if (!player.IsAlive || player.IsSpectator || player.IsDummy)
+                    continue;
+                if (player.Color == EPlayerColor.Black || player.Color == EPlayerColor.Dark)
+                    continue;
+
+                int pid = player.PublicInfo.PlayerId;
+                try
+                {
+                    // 伪装状态先清掉；否则假物品 / KeepItemOnHide 会挂到空壳上。
+                    ItemDisguiseFeature.ForceRevealForShell(player);
+
+                    string name = player.Name;
+                    string account = player.AccountID;
+                    var owned = player.OwnedCharacterIds != null
+                        ? new List<int>(player.OwnedCharacterIds)
+                        : new List<int>();
+                    var session = player.Session;
+
+                    // 1) 原 Player 继承为空壳：id/座位/位置/角色全部保留。
+                    player.ConvertToDummy();
+
+                    // 2) 同一 Session 模拟一次局内重进：原版会识别旧 dummy，新建 spectator。
+                    var enter = new C_ENTER_GAME
+                    {
+                        PlayerName = name,
+                        PlayerId = account ?? "",
+                        PlayerCapacity = 16
+                    };
+                    foreach (int c in owned)
+                        enter.OwnedCharacterIds.Add(c);
+
+                    room.HandleEnterPlayer(session, enter);
+
+                    bool ok = room.Players.Any(p =>
+                        p != null && p != player && p.Session == session && p.IsSpectator);
+                    if (!ok)
+                    {
+                        // HandleEnterPlayer 失败时会自己移除/断开 Session；这里尽量把原 Player 恢复成活人，
+                        // 至少不留下一个“原玩家被标 dummy、客户端却没了”的残局。
+                        player.RevertDummy();
+                        Plugin.Log.LogWarning(
+                            $"[HS] TraditionalMode/Shell：#{pid} 重进 spectator 失败，已尝试恢复原 Player。");
+                        continue;
+                    }
+
+                    count++;
+                    Plugin.Log.LogInfo(
+                        $"[HS] TraditionalMode/Shell：#{pid} 已继承为空壳，并让同一 Session 重进为 spectator。");
+                }
+                catch (global::System.Exception ex)
+                {
+                    Plugin.Log.LogWarning(
+                        $"[HS] TraditionalMode/Shell：#{pid} 空壳旁观转换失败 — "
+                        + (ex.InnerException ?? ex).Message);
+                }
+            }
+
+            return count;
         }
 
         private static void FreezeWhites(GameRoom room, float targetRemain)
