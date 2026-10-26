@@ -767,6 +767,12 @@ namespace HideAndSeek.Features.Rule
                     live.PlayerID = account;
                     if (live.Player == null || live.Player == ghost)
                         live.Player = player;
+                    if (ghost != null)
+                    {
+                        // 幽灵 MakeSpectatorGhost 会把本人客户端速度设为 840；回滚也要收回。
+                        player.PrivateInfo.Speed = Define.INIT_SPEED;
+                        SendLobbySpeed(live);
+                    }
                     room.MarkRosterDirty();
                 }
                 catch (global::System.Exception rollbackEx)
@@ -795,6 +801,16 @@ namespace HideAndSeek.Features.Rule
                 return false;
             IsAliveField.SetValue(player, value);
             return true;
+        }
+
+        /// <summary>只恢复本模式空壳客户端的大厅速度（普通死亡幽灵不走这里）。</summary>
+        private static void SendLobbySpeed(HostPeerSession live)
+        {
+            live?.Send(new S_MODIFY_MY_PLAYER
+            {
+                Type = EModifyMyPlayerEvent.ChangeSpeed,
+                Value = Define.INIT_SPEED
+            });
         }
 
         /// <summary>幽灵是 ObjectUtils.CreatePlayer 分配的临时座位；移除时必须归还，否则多局后座位耗尽。</summary>
@@ -953,6 +969,14 @@ namespace HideAndSeek.Features.Rule
                             shell.DetachSession(link.LiveSession);
                             link.LiveSession.PlayerID = link.Account ?? "";
                             link.LiveSession.Player = shell;
+
+                            // 空壳幽灵的 MakeSpectatorGhost 把本人客户端速度设成了 840；
+                            // 回大厅/结算交还 session 时恢复原版大厅速度 560。
+                            shell.PrivateInfo.Speed = Define.INIT_SPEED;
+                            SendLobbySpeed(link.LiveSession);
+                            Plugin.Log.LogInfo(
+                                $"[HS] TraditionalMode/Shell：#{link.ShellId} 交还时速度恢复 "
+                                + $"{Define.INIT_SPEED:F0}。");
                         }
                     }
                     room?.MarkRosterDirty();
