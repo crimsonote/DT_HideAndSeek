@@ -581,6 +581,14 @@ namespace HideAndSeek.Features.Rule
                         continue;
                     }
 
+                    // 原空壳不再有客户端；HandleEnterPlayer 的 flag4 会给它一个同 SteamId 的
+                    // 新 HostPeerSession，避免它继续往真人客户端发“旧 Player”的包。
+                    player.DetachSession(new HostPeerSession(null)
+                    {
+                        PlayerID = account ?? "",
+                        Player = player
+                    });
+
                     count++;
                     Plugin.Log.LogInfo(
                         $"[HS] TraditionalMode/Shell：#{pid} 已继承为空壳，并让同一 Session 重进为 spectator。");

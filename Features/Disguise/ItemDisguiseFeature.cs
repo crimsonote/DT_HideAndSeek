@@ -124,10 +124,18 @@ namespace HideAndSeek.Features.Disguise
             new Dictionary<int, DisguiseState>();
 
         /// <summary>
+        /// 已进入「空壳旁观」转换流程、但还没有 HasFake 的玩家。
+        /// 这些人的 ConvertToDummy() 会触发 OnDamagedEvent → DropItem；
+        /// 必须在 DropItemHook 里拦住，否则 Arming 的手持物被丢掉，
+        /// StartDisguise 会在空壳上直接 RemoveState。
+        /// </summary>
+        private static readonly HashSet<int> ShellArmingIds = new HashSet<int>();
+
+        /// <summary>
         /// 传统模式「空壳旁观」把原 Player 继承成 dummy 空壳前的准备：
-        ///   · 已完成的伪装保留：假物品/KeepItemOnHide/State=Hide 全部留给原空壳，
-        ///     黑方按 E 才现形，不能因为切阶段白送一次现形；
-        ///   · 尚未完成的 Arming 取消：它还没有假物品，继续蹲下去会在空壳上突然变物品。
+        ///   · 已完成的伪装保留：假物品/KeepItemOnHide/State=Hide 全部留给原空壳；
+        ///   · 未完成的 Arming 也保留：切阶段前刚开始蹲的白方继续计时，完成后假物品挂到 dummy；
+        ///   · 只给 Arming 打一个“转换期间别掉手持物”的标记。
         /// </summary>
         internal static void PrepareForShell(GamePlayer player)
         {
@@ -141,7 +149,7 @@ namespace HideAndSeek.Features.Disguise
             if (st.HasFake)
                 return;
 
-            RemoveState(st);
+            ShellArmingIds.Add(pid);
         }
 
         private static readonly Dictionary<int, float> CooldownUntil =
@@ -226,6 +234,7 @@ namespace HideAndSeek.Features.Disguise
             st.PrevKeepItemOnHide = player.KeepItemOnHide;
             st.FakeId = FakeIdBase - st.PlayerId;
             st.HasFake = true;
+            ShellArmingIds.Remove(st.PlayerId);
 
             // 服务端逻辑状态：Hide。StartState(Hide) 会锁技能、从观察者列表移除；
             // KeepItemOnHide 必须提前置 true，否则手持物会被 DropItem。
@@ -317,6 +326,7 @@ namespace HideAndSeek.Features.Disguise
 
             int pid = st.PlayerId;
             ByPlayer.Remove(pid);
+            ShellArmingIds.Remove(pid);
             RemoveFake(st);
 
             GamePlayer player = st.Player;
@@ -346,6 +356,7 @@ namespace HideAndSeek.Features.Disguise
                 return;
 
             ByPlayer.Remove(st.PlayerId);
+            ShellArmingIds.Remove(st.PlayerId);
             RemoveFake(st);
             if (st.Player != null)
                 st.Player.KeepItemOnHide = st.PrevKeepItemOnHide;
@@ -353,6 +364,7 @@ namespace HideAndSeek.Features.Disguise
 
         private static void ClearAll()
         {
+            ShellArmingIds.Clear();
             if (ByPlayer.Count == 0)
                 return;
 
@@ -476,8 +488,13 @@ namespace HideAndSeek.Features.Disguise
             [HarmonyPrefix]
             private static bool Prefix(GamePlayer player)
             {
-                return player == null
-                    || !IsDisguised(player);
+                if (player?.PublicInfo == null)
+                    return true;
+                if (IsDisguised(player))
+                    return false;
+                // 空壳旁观转换期间，Arming 的手持物必须保留：
+                // ConvertToDummy 会走 OnDamagedEvent → DropItem；丢了 Hand 就完不成伪装。
+                return !ShellArmingIds.Contains(player.PublicInfo.PlayerId);
             }
         }
 
