@@ -63,8 +63,8 @@ namespace HideAndSeek.Features.Rule
             "只在本模式生效；会少打约 30 秒。默认关闭。")]
         public static ConfigEntry<bool> EndAtThirty;
 
-        [ConfigField(true,
-            "空壳旁观（实验）：黑找阶段把白方真人切成旁观幽灵，原 Player 继承为 dummy 空壳留在原地。" +
+        [ConfigField(false,
+            "空壳旁观（实验，默认关闭）：黑找阶段把白方真人切成旁观幽灵，原 Player 继承为 dummy 空壳留在原地。" +
             "空壳可被黑刀、计入白方存活；关闭则沿用 Stop 冻结。")]
         public static ConfigEntry<bool> ShellSpectator;
 
@@ -93,6 +93,9 @@ namespace HideAndSeek.Features.Rule
 
         /// <summary>等待期间发给白方的“指向黑方”箭头目标位置；结束时要按同位置撤销。</summary>
         private static PosInfo _arrowPos;
+
+        /// <summary>箭头目标黑方的 PlayerId；S_PIN_MOVE 必须用真实 PlayerId 才会加载角色头像。</summary>
+        private static int _arrowTargetId;
 
         /// <summary>是否已经给白方发过指向黑方的箭头。</summary>
         private static bool _arrowSent;
@@ -297,9 +300,11 @@ namespace HideAndSeek.Features.Rule
         }
 
         /// <summary>
-        /// 等待期间给所有白方发一个指向黑方的世界箭头。
+        /// 等待期间给所有白方发一个指向黑方的角色箭头。
         /// 黑方被 TheWorld 冻结，位置不会变，所以只需发一次；结束时按同一坐标撤销。
-        /// `CharacterArrow` 在客户端是通用角色箭头，UI_Arrow 会围绕目标点旋转。
+        /// 必须走 S_PIN_MOVE + 真实 PlayerId：客户端 RefreshComplyRulesPin →
+        /// SetComplyRulesArrow 才会加载 {角色}_Map_Black.sprite；S_NOTIFY_ARROW
+        /// 的 CharacterArrow 只保留 prefab 默认 Mark，会出现“箭头指自己”的假象。
         /// </summary>
         private static void NotifyBlackArrow(GameRoom room)
         {
@@ -307,6 +312,7 @@ namespace HideAndSeek.Features.Rule
                 return;
 
             ClearBlackArrow();
+            _arrowTargetId = _black.PublicInfo.PlayerId;
             _arrowPos = _black.PublicInfo.Pos.Clone();
             _arrowSent = true;
 
@@ -319,10 +325,11 @@ namespace HideAndSeek.Features.Rule
                 if (player.Color == EPlayerColor.Black || player.Color == EPlayerColor.Dark)
                     continue;
 
-                player.Session.Send(new S_NOTIFY_ARROW
+                player.Session.Send(new S_PIN_MOVE
                 {
-                    Type = EArrowType.CharacterArrow,
-                    Pos = _arrowPos.Clone()
+                    Type = _arrowTargetId,
+                    Pos = _arrowPos.Clone(),
+                    IsForce = true
                 });
             }
         }
@@ -334,10 +341,11 @@ namespace HideAndSeek.Features.Rule
 
             _arrowSent = false;
             var room = GameRoom.Instance;
-            PosInfo pos = _arrowPos;
+            int targetId = _arrowTargetId;
+            _arrowTargetId = 0;
             _arrowPos = null;
 
-            if (room?.Players == null)
+            if (room?.Players == null || targetId == 0)
                 return;
 
             foreach (var player in room.Players)
@@ -347,10 +355,12 @@ namespace HideAndSeek.Features.Rule
                 if (player.Color == EPlayerColor.Black || player.Color == EPlayerColor.Dark)
                     continue;
 
-                player.Session.Send(new S_REMOVE_ARROW
+                // Pos=(0,0) 是客户端删除 pin/角色箭头的哨兵；不能用 S_REMOVE_ARROW。
+                player.Session.Send(new S_PIN_MOVE
                 {
-                    Type = EArrowType.CharacterArrow,
-                    Pos = pos
+                    Type = targetId,
+                    Pos = new PosInfo(),
+                    IsForce = false
                 });
             }
         }
@@ -553,6 +563,7 @@ namespace HideAndSeek.Features.Rule
                         ? new List<int>(player.OwnedCharacterIds)
                         : new List<int>();
                     var session = player.Session;
+                    PosInfo shellPos = player.PublicInfo.Pos.Clone();
 
                     // 1) 原 Player 继承为空壳：id/座位/位置/角色全部保留。
                     player.ConvertToDummy();
@@ -569,9 +580,9 @@ namespace HideAndSeek.Features.Rule
 
                     room.HandleEnterPlayer(session, enter);
 
-                    bool ok = room.Players.Any(p =>
+                    GamePlayer spectator = room.Players.FirstOrDefault(p =>
                         p != null && p != player && p.Session == session && p.IsSpectator);
-                    if (!ok)
+                    if (spectator == null)
                     {
                         // HandleEnterPlayer 失败时会自己移除/断开 Session；这里尽量把原 Player 恢复成活人，
                         // 至少不留下一个“原玩家被标 dummy、客户端却没了”的残局。
@@ -579,6 +590,13 @@ namespace HideAndSeek.Features.Rule
                         Plugin.Log.LogWarning(
                             $"[HS] TraditionalMode/Shell：#{pid} 重进 spectator 失败，已尝试恢复原 Player。");
                         continue;
+                    }
+
+                    // 新 spectator 默认出生点可能在场景外，先对齐到原空壳位置，避免镜头对着黑屏。
+                    if (spectator.PublicInfo != null)
+                    {
+                        spectator.PublicInfo.Pos = shellPos.Clone();
+                        spectator.Move(shellPos);
                     }
 
                     // 原空壳不再有客户端；HandleEnterPlayer 的 flag4 会给它一个同 SteamId 的
@@ -589,9 +607,42 @@ namespace HideAndSeek.Features.Rule
                         Player = player
                     });
 
+                    // 纯服务端补救：S_ENTER_GAME 的 spectator 分支会走 Dead() 的
+                    // HideAll + CloseAllInGameUI。局内再补一次 Survive 状态包，让客户端
+                    // 重新走加载/状态切换；随后补 S_FADE_IN 结束加载。
+                    HostPeerSession spectatorSession = spectator.Session;
+                    room.PushAfter(300, () =>
+                    {
+                        try
+                        {
+                            spectatorSession?.Send(new S_CHANGE_GAME_STATE
+                            {
+                                State = EGameState.Survive
+                            });
+                        }
+                        catch (global::System.Exception ex)
+                        {
+                            Plugin.Log.LogWarning(
+                                $"[HS] TraditionalMode/Shell：#{pid} 补发 S_CHANGE_GAME_STATE 失败 — {ex.Message}");
+                        }
+                    });
+                    room.PushAfter(1200, () =>
+                    {
+                        try
+                        {
+                            spectatorSession?.Send(new S_FADE_IN());
+                        }
+                        catch (global::System.Exception ex)
+                        {
+                            Plugin.Log.LogWarning(
+                                $"[HS] TraditionalMode/Shell：#{pid} 补发 S_FADE_IN 失败 — {ex.Message}");
+                        }
+                    });
+
                     count++;
                     Plugin.Log.LogInfo(
-                        $"[HS] TraditionalMode/Shell：#{pid} 已继承为空壳，并让同一 Session 重进为 spectator。");
+                        $"[HS] TraditionalMode/Shell：#{pid} 已继承为空壳，并让同一 Session 重进为 spectator。"
+                        + " 已对齐新 spectator 到空壳位置，并补发 Survive 状态包。");
                 }
                 catch (global::System.Exception ex)
                 {
