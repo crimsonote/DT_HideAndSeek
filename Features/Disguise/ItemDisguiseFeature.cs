@@ -123,6 +123,8 @@ namespace HideAndSeek.Features.Disguise
             public DeviceInfo FakeInfo;
             public bool HasFake;
             public PosInfo LastPos;
+            /// <summary>最近一个“尸体偏移 ±100 后仍在地图内、且 Area 存在”的位置。</summary>
+            public PosInfo SafePos;
             public float StableSince;
             public float NextFollow;
             public float NextGhost;
@@ -266,6 +268,16 @@ namespace HideAndSeek.Features.Disguise
                 return;
             }
 
+            PosInfo safePos = CorpseSafeClamp(player.PublicInfo.Pos);
+            if (safePos == null || !IsCorpseSafePosition(safePos))
+            {
+                Plugin.Log.LogWarning(
+                    $"[HS] ItemDisguise：#{st.PlayerId} 当前位置无法安全创建尸体，取消本次伪装。");
+                RemoveState(st);
+                return;
+            }
+            st.SafePos = safePos;
+
             st.PrevKeepItemOnHide = player.KeepItemOnHide;
             st.PrevSpeed = player.PrivateInfo?.Speed ?? 0f;
             st.FakeId = FakeIdBase - st.PlayerId;
@@ -370,6 +382,14 @@ namespace HideAndSeek.Features.Disguise
             GamePlayer player = st.Player;
             if (player != null)
             {
+                // 翻出后先落到“尸体偏移也安全”的位置，避免随后刀杀时
+                // Corpse.CheckDownDirection 越界/Area=null 中断 OnDead。
+                if (player.IsAlive && st.SafePos != null
+                    && IsCorpseSafePosition(st.SafePos))
+                {
+                    player.PublicInfo.Pos = st.SafePos;
+                }
+
                 // 服务端状态必须恢复，即使空壳的 Session 已置空（黑方 E 翻出时）。
                 // 只有 Move（需要真实 session 发包）受 session 限制。
                 if (player.IsAlive && player.State == EPlayerState.Hide)
@@ -487,6 +507,47 @@ namespace HideAndSeek.Features.Disguise
                 Pos = player.PublicInfo.Pos.Clone()
             });
             st.NextGhost = UnityEngine.Time.time + GhostInterval.Value;
+        }
+
+        private const float CorpseSafeMargin = 100f;
+
+        /// <summary>
+        /// 尸体位置会以死亡点为中心再偏移 ±100（Corpse.CheckDownDirection / Construct），
+        /// 因此伪装移动必须保证“偏移后的点”仍在地图数组内且能取到 Area；
+        /// 否则 CreateCorpse 会抛异常，OnDead 会在 S_DEAD 之后中断。
+        /// </summary>
+        private static bool IsCorpseSafePosition(PosInfo pos)
+        {
+            if (pos == null || Managers.Data?.MapData == null || AreaManager.Instance == null)
+                return false;
+
+            var map = Managers.Data.MapData;
+            float minX = map.MapOffset.X * 224f + CorpseSafeMargin;
+            float maxX = (map.MapOffset.X + map.MapSize.X) * 224f - CorpseSafeMargin;
+            float minY = map.MapOffset.Y * 224f + CorpseSafeMargin;
+            float maxY = (map.MapOffset.Y + map.MapSize.Y) * 224f - CorpseSafeMargin;
+            if (pos.X < minX || pos.X > maxX || pos.Y < minY || pos.Y > maxY)
+                return false;
+
+            return AreaManager.Instance.ValidPosition(pos)
+                && AreaManager.Instance.GetArea(pos) != null;
+        }
+
+        private static PosInfo CorpseSafeClamp(PosInfo pos)
+        {
+            if (pos == null || Managers.Data?.MapData == null)
+                return null;
+
+            var map = Managers.Data.MapData;
+            float minX = map.MapOffset.X * 224f + CorpseSafeMargin;
+            float maxX = (map.MapOffset.X + map.MapSize.X) * 224f - CorpseSafeMargin;
+            float minY = map.MapOffset.Y * 224f + CorpseSafeMargin;
+            float maxY = (map.MapOffset.Y + map.MapSize.Y) * 224f - CorpseSafeMargin;
+            return new PosInfo
+            {
+                X = UnityEngine.Mathf.Clamp(pos.X, minX, maxX),
+                Y = UnityEngine.Mathf.Clamp(pos.Y, minY, maxY)
+            };
         }
 
         private static bool IsBlack(GamePlayer player)
@@ -652,7 +713,7 @@ namespace HideAndSeek.Features.Disguise
                     return true;
                 if (!st.HasFake || !player.IsAlive || player.State != EPlayerState.Hide)
                     return true;
-                if (!AreaManager.Instance.ValidPosition(pkt.Pos))
+                if (!IsCorpseSafePosition(pkt.Pos))
                     return false;
 
                 float dx = player.PublicInfo.Pos.X - pkt.Pos.X;
@@ -673,6 +734,10 @@ namespace HideAndSeek.Features.Disguise
                         $"[HS] ItemDisguise：#{player.PublicInfo.PlayerId} 移动解除判定 "
                         + $"isMove={pkt.IsMove} dist2={dist2:F2}");
                     Reveal(st, "move");
+                    // Reveal 会把位置落回 SafePos；这一包也必须用安全位置，
+                    // 否则原版 HandleMove 会把人又送回尸体偏移越界的边缘。
+                    if (st.SafePos != null)
+                        pkt.Pos = st.SafePos;
                     // 让原版 HandleMove 继续用 Idle 状态处理这一包移动。
                     return true;
                 }
@@ -690,6 +755,7 @@ namespace HideAndSeek.Features.Disguise
                 player.Velocity = pkt.Velocity;
                 player.IsMove = pkt.IsMove;
                 player.Move(pkt.Pos);
+                st.SafePos = pkt.Pos.Clone();
                 SyncFake(st, false);
                 return false;
             }
