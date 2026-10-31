@@ -26,7 +26,7 @@ namespace HideAndSeek.Core
     internal static class ConfigMigration
     {
         /// <summary>当前配置版本。新增迁移时 +1。</summary>
-        private const int CurrentVersion = 18;
+        private const int CurrentVersion = 19;
 
         public static void Run(ConfigFile config, ManualLogSource log)
         {
@@ -122,6 +122,41 @@ namespace HideAndSeek.Core
                 // CharacterId 因此从"必填的角色"降级为"额外白名单"，默认 104 → 0。
                 // 仍是旧默认值 104 的用户才会被推进 0（故意限定角色的不动）。
                 MigrateInt(config, log, "Jeremy", "CharacterId", 104, 0);
+            }
+
+            // v18 → v19
+            if (from < 19)
+            {
+                // 物品伪装的两个阵营 bool 合并为 TeamMode 三态。
+                // 旧键只在“新键仍是默认 WhiteOnly”时参与折算，避免覆盖用户已手改的新值；
+                // 折算后删除旧键，防止 DT CONFIG 页面继续出现两个失效开关。
+                try
+                {
+                    var team = config.Bind("ItemDisguise", "TeamMode", "WhiteOnly",
+                        "伪装阵营：WhiteOnly / Both / BlackOnly");
+                    var oldAllow = config.Bind("ItemDisguise", "AllowBlackDisguise", false,
+                        "（已废弃）旧阵营开关");
+                    var oldOnly = config.Bind("ItemDisguise", "OnlyBlackDisguise", false,
+                        "（已废弃）旧阵营开关");
+
+                    bool isDefault = string.Equals(team.Value, "WhiteOnly",
+                        global::System.StringComparison.OrdinalIgnoreCase);
+                    if (isDefault)
+                    {
+                        if (oldOnly.Value)
+                            team.Value = "BlackOnly";
+                        else if (oldAllow.Value)
+                            team.Value = "Both";
+                    }
+
+                    config.Remove(oldAllow.Definition);
+                    config.Remove(oldOnly.Definition);
+                    log.LogInfo($"[HS]   物品伪装阵营迁移 → TeamMode={team.Value}");
+                }
+                catch (global::System.Exception ex)
+                {
+                    log.LogWarning($"[HS]   物品伪装阵营迁移失败：{ex.Message}");
+                }
             }
 
             // v14 → v15

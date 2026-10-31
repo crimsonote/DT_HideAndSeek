@@ -6,7 +6,7 @@
 
 ## 未发布
 
-- feat(disguise): 新增 `OnlyBlackDisguise` —— 只允许黑/暗方伪装；与 `AllowBlackDisguise` 同时开启时本项优先
+- feat(disguise): 阵营开关合并为 `TeamMode`（`WhiteOnly` / `Both` / `BlackOnly`）；旧的两个 bool 由迁移自动折算
 - feat(disguise): 伪装成任务物品时，假物品复制 `MissionType`/`IsInfected`，平板按任务图钉显示其位置
 - feat(disguise): 新增 `PickUpOnReveal` —— 翻出时通过 `DropItem → AcquireItem` 把真实物品正常交给翻出者
 

@@ -77,14 +77,13 @@ namespace HideAndSeek.Features.Disguise
             "是否允许黑方以外的人（包括伪装者自己）按 E 翻出。")]
         public static ConfigEntry<bool> AllowOthersReveal;
 
-        [ConfigField(false,
-            "不检查躲藏阵营：允许黑方/暗方也进入物品伪装（默认只允许白方）。")]
-        public static ConfigEntry<bool> AllowBlackDisguise;
-
-        [ConfigField(false,
-            "只允许黑方/暗方伪装；开启后白方不再进入伪装。"
-            + "与 AllowBlackDisguise 同时开启时以本项为准（仍然只允许黑方）。")]
-        public static ConfigEntry<bool> OnlyBlackDisguise;
+        [ConfigField("WhiteOnly",
+            "伪装阵营（三选一，大小写不敏感）：\n"
+            + "WhiteOnly = 只允许白方；\n"
+            + "Both      = 黑白双方都可；\n"
+            + "BlackOnly = 只允许黑/暗方。\n"
+            + "旧配置 AllowBlackDisguise/OnlyBlackDisguise 会由迁移自动折算。")]
+        public static ConfigEntry<string> TeamMode;
 
         [ConfigField(false,
             "翻出伪装时把被伪装者手里的真实物品交给翻出者（正常拾取）；"
@@ -405,19 +404,21 @@ namespace HideAndSeek.Features.Disguise
         }
 
         /// <summary>
-        /// 伪装阵营口径：
-        /// - OnlyBlackDisguise=true：只允许黑/暗方（优先）；
-        /// - 否则 AllowBlackDisguise=false：只允许非黑/暗方（白方）；
-        /// - 否则双方都可。
+        /// 伪装阵营口径（TeamMode 三态）：
+        /// - WhiteOnly：只允许白方（非黑/暗）；
+        /// - Both：双方都可；
+        /// - BlackOnly：只允许黑/暗方。
+        /// 未识别值按 WhiteOnly 处理，避免旧 .cfg 手改成拼写错误时放开黑方。
         /// </summary>
         private static bool CanDisguiseByTeam(GamePlayer player)
         {
             bool black = IsBlack(player);
-            if (OnlyBlackDisguise != null && OnlyBlackDisguise.Value)
+            string mode = (TeamMode?.Value ?? "WhiteOnly").Trim();
+            if (string.Equals(mode, "Both", global::System.StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (string.Equals(mode, "BlackOnly", global::System.StringComparison.OrdinalIgnoreCase))
                 return black;
-            if (!AllowBlackDisguise.Value && black)
-                return false;
-            return true;
+            return !black;
         }
 
         /// <summary>只判断“已经伪装”；Arming 阶段不锁用物品/技能/设备。</summary>
