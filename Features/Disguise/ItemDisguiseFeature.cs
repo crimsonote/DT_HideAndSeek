@@ -36,11 +36,16 @@ namespace HideAndSeek.Features.Disguise
     /// </summary>
     [PatchFeature(
         section: "ItemDisguise",
-        description: "物品伪装：白方捡起物品后原地静止 N 秒，伪装成该物品；手持物不掉，自己可移动，黑方/其他人按 E 翻出。实验功能，默认关闭。",
+        description: "物品伪装：生者捡起物品后原地静止 N 秒，伪装成该物品；TeamMode 控制白/黑方；手持物不掉，自己可移动，其他人按 E 翻出。实验功能，默认关闭，可热切换。",
         defaultEnabled: false,
-        side: FeatureSide.Host)]
+        side: FeatureSide.Host,
+        AlwaysMounted = true)]
     internal static class ItemDisguiseFeature
     {
+        // AlwaysMounted 模式：PatchLoader 注入段级 Enabled，Active 每帧读它，
+        // 因此 [ItemDisguise].Enabled 可以在局内热切换，不需要重启。
+        internal static ConfigEntry<bool> SectionEnabled;
+
         // ══ 配置 ══════════════════════════════════════════════════════
 
         [ConfigField(3,
@@ -138,6 +143,7 @@ namespace HideAndSeek.Features.Disguise
 
         private static bool Active =>
             !ModeRuntime.Bypass
+            && (SectionEnabled?.Value ?? false)
             && GameRoom.Instance != null
             && GameRoom.Instance.State == EGameState.Survive;
 

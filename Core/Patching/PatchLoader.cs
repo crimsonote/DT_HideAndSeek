@@ -31,6 +31,7 @@ namespace HideAndSeek.Core
             public string Section;
             public string Description;
             public bool DefaultEnabled;
+            public bool AlwaysMounted;
             public string Author;
             public FeatureSide Side;
         }
@@ -69,7 +70,7 @@ namespace HideAndSeek.Core
                 var enabled = config.Bind(
                     desc.Section, "Enabled", desc.DefaultEnabled, BuildSectionComment(desc));
 
-                if (!enabled.Value)
+                if (!enabled.Value && !desc.AlwaysMounted)
                 {
                     result.SkippedCount++;
                     log.LogInfo($"[HS] 已跳过功能: {desc.Type.Name} ([{desc.Section}].Enabled = false)");
@@ -78,6 +79,16 @@ namespace HideAndSeek.Core
 
                 try
                 {
+                    // AlwaysMounted 功能在 Enabled=false 时也挂载，由功能读取注入的
+                    // SectionEnabled 做运行期短路，从而允许热切换段开关。
+                    if (desc.AlwaysMounted)
+                    {
+                        var sectionEnabled = desc.Type.GetField(
+                            "SectionEnabled",
+                            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                        sectionEnabled?.SetValue(null, enabled);
+                    }
+
                     harmony.PatchAll(desc.Type);
 
                     // 支持嵌套补丁类（与 DT_Tools 相同的写法）
@@ -105,9 +116,18 @@ namespace HideAndSeek.Core
                         }
                     }
 
-                    result.EnabledCount++;
                     Diagnostics.MarkLoaded(desc.Section, nestedFailed);
-                    log.LogInfo($"[HS] 已启用功能: {desc.Type.Name} ([{desc.Section}], {desc.Side})");
+                    if (enabled.Value)
+                    {
+                        result.EnabledCount++;
+                        log.LogInfo($"[HS] 已启用功能: {desc.Type.Name} ([{desc.Section}], {desc.Side})");
+                    }
+                    else
+                    {
+                        log.LogInfo(
+                            $"[HS] 已挂载功能（热开关关闭）: {desc.Type.Name} "
+                            + $"([{desc.Section}].Enabled = false)");
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -155,6 +175,7 @@ namespace HideAndSeek.Core
                     Section = feature.Section,
                     Description = feature.Description,
                     DefaultEnabled = feature.DefaultEnabled,
+                    AlwaysMounted = feature.AlwaysMounted,
                     Author = feature.Author,
                     Side = feature.Side
                 });

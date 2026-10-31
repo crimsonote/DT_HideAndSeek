@@ -27,6 +27,12 @@ namespace HideAndSeek.Core
         /// <summary>作者；有值时在 .cfg 注释顶部生成 Author 行。</summary>
         public string Author { get; }
 
+        /// <summary>
+        /// 即使段级 Enabled=false 也挂载补丁，由功能自己读取注入的 SectionEnabled 做运行期短路。
+        /// 用于需要热切换整个功能的实验功能；默认 false（保持启动级开关语义）。
+        /// </summary>
+        public bool AlwaysMounted { get; set; }
+
         public PatchFeatureAttribute(
             string section,
             string description,
