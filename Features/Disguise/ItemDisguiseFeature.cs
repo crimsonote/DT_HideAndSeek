@@ -82,6 +82,16 @@ namespace HideAndSeek.Features.Disguise
         public static ConfigEntry<bool> AllowBlackDisguise;
 
         [ConfigField(false,
+            "只允许黑方/暗方伪装；开启后白方不再进入伪装。"
+            + "与 AllowBlackDisguise 同时开启时以本项为准（仍然只允许黑方）。")]
+        public static ConfigEntry<bool> OnlyBlackDisguise;
+
+        [ConfigField(false,
+            "翻出伪装时把被伪装者手里的真实物品交给翻出者（正常拾取）；"
+            + "关闭则只让伪装者现形，物品仍留在其手上。黑方/允许翻出的人均可触发。")]
+        public static ConfigEntry<bool> PickUpOnReveal;
+
+        [ConfigField(false,
             "移动后解除伪装。默认关闭：移动时假物品跟随、不解除；打开后位置变化超过阈值才现形。")]
         public static ConfigEntry<bool> RevealOnMove;
 
@@ -107,6 +117,7 @@ namespace HideAndSeek.Features.Disguise
             public int PlayerId;
             public int FakeId;
             public int ItemDataId;
+            public int MissionType;
             public DeviceInfo FakeInfo;
             public bool HasFake;
             public PosInfo LastPos;
@@ -140,8 +151,7 @@ namespace HideAndSeek.Features.Disguise
                 return;
             if (!player.IsAlive || player.IsSpectator || player.IsDummy)
                 return;
-            if (!AllowBlackDisguise.Value
-                && (player.Color == EPlayerColor.Black || player.Color == EPlayerColor.Dark))
+            if (!CanDisguiseByTeam(player))
                 return;
 
             // 传统模式第二段会 Stop 冻结全体白方。冻结开始后不再“新开”Arming；
@@ -174,6 +184,7 @@ namespace HideAndSeek.Features.Disguise
 
             st.Player = player;
             st.ItemDataId = dataId;
+            st.MissionType = player.Hand.IsMissionItem ? player.Hand.MissionType : 0;
             st.LastPos = player.PublicInfo.Pos.Clone();
             st.StableSince = UnityEngine.Time.time;
             Plugin.Log.LogInfo(
@@ -189,6 +200,13 @@ namespace HideAndSeek.Features.Disguise
                 RemoveState(st);
                 return;
             }
+            if (!CanDisguiseByTeam(player))
+            {
+                RemoveState(st);
+                return;
+            }
+            st.ItemDataId = player.Hand.Info.DataId;
+            st.MissionType = player.Hand.IsMissionItem ? player.Hand.MissionType : 0;
             if (player.State != EPlayerState.Idle && player.State != EPlayerState.Run)
             {
                 RemoveState(st);
@@ -235,7 +253,9 @@ namespace HideAndSeek.Features.Disguise
             {
                 Type = EDeviceType.ItemHolder,
                 DeviceId = st.FakeId,
-                Pos = player.PublicInfo.Pos.Clone()
+                Pos = player.PublicInfo.Pos.Clone(),
+                MissionType = st.MissionType,
+                IsInfected = st.MissionType > 0 && player.Hand != null && player.Hand.IsInfected
             };
             info.StateList.Add(st.ItemDataId);
             st.FakeInfo = info;
@@ -384,6 +404,22 @@ namespace HideAndSeek.Features.Disguise
                 && (player.Color == EPlayerColor.Black || player.Color == EPlayerColor.Dark);
         }
 
+        /// <summary>
+        /// 伪装阵营口径：
+        /// - OnlyBlackDisguise=true：只允许黑/暗方（优先）；
+        /// - 否则 AllowBlackDisguise=false：只允许非黑/暗方（白方）；
+        /// - 否则双方都可。
+        /// </summary>
+        private static bool CanDisguiseByTeam(GamePlayer player)
+        {
+            bool black = IsBlack(player);
+            if (OnlyBlackDisguise != null && OnlyBlackDisguise.Value)
+                return black;
+            if (!AllowBlackDisguise.Value && black)
+                return false;
+            return true;
+        }
+
         /// <summary>只判断“已经伪装”；Arming 阶段不锁用物品/技能/设备。</summary>
         private static bool IsDisguised(GamePlayer player)
         {
@@ -398,6 +434,51 @@ namespace HideAndSeek.Features.Disguise
             float dx = player.PublicInfo.Pos.X - pos.X;
             float dy = player.PublicInfo.Pos.Y - pos.Y;
             return dx * dx + dy * dy;
+        }
+
+        /// <summary>
+        /// 翻出伪装，并在 PickUpOnReveal 开启时把被伪装者手里的真实物品交给翻出者。
+        /// 顺序必须是先 Reveal（恢复 Idle、移除假物品），再 DropItem → AcquireItem，
+        /// 否则原版 DropItem 会被 Hide/KeepItemOnHide 的状态干扰。
+        /// </summary>
+        private static void RevealAndMaybePickUp(DisguiseState st, GamePlayer actor)
+        {
+            bool transfer = PickUpOnReveal.Value
+                && actor?.PublicInfo != null
+                && actor.PublicInfo.PlayerId != st.PlayerId;
+            GameItem held = transfer ? st.Player?.Hand : null;
+            int objectId = held?.Info?.ObjectId ?? 0;
+            int actorId = actor?.PublicInfo?.PlayerId ?? 0;
+
+            Reveal(st, "interact");
+
+            if (!transfer || held == null || objectId == 0)
+                return;
+
+            try
+            {
+                // 走原版 DropItem：会生成真实 ItemHolder、写入 MissionType/IsInfected，
+                // 然后 AcquireItem 才能按 ObjectId 正常捡起（而不是只翻出人）。
+                if (st.Player != null)
+                    ItemManager.Instance.DropItem(st.Player);
+
+                if (ItemManager.Instance.ItemHolders.Any(x => x.DeviceId == objectId))
+                {
+                    ItemManager.Instance.AcquireItem(actor, objectId);
+                    Plugin.Log.LogInfo(
+                        $"[HS] ItemDisguise：#{actorId} 翻出并拾取 #{st.PlayerId} 的物品 object={objectId}。");
+                }
+                else
+                {
+                    Plugin.Log.LogWarning(
+                        $"[HS] ItemDisguise：#{actorId} 翻出 #{st.PlayerId} 后未找到真实 ItemHolder object={objectId}。");
+                }
+            }
+            catch (global::System.Exception ex)
+            {
+                Plugin.Log.LogWarning(
+                    $"[HS] ItemDisguise：翻出后拾取失败 — {(ex.InnerException ?? ex).Message}");
+            }
         }
 
         // ══ 补丁 ══════════════════════════════════════════════════════
@@ -423,7 +504,7 @@ namespace HideAndSeek.Features.Disguise
                             || AllowOthersReveal.Value;
                         if (allowed)
                         {
-                            Reveal(st, "interact");
+                            RevealAndMaybePickUp(st, player);
                             return false;
                         }
                     }

@@ -1,8 +1,14 @@
-﻿# 更新日志
+# 更新日志
 
 本文件按版本倒序排列。每个版本下是那次发布包含的提交（不含合并提交）。
 
 > 版本号来源：`HideAndSeek.csproj` 与 `Plugin.cs`（`verify.ps1` 会校验两者一致）。
+
+## 未发布
+
+- feat(disguise): 新增 `OnlyBlackDisguise` —— 只允许黑/暗方伪装；与 `AllowBlackDisguise` 同时开启时本项优先
+- feat(disguise): 伪装成任务物品时，假物品复制 `MissionType`/`IsInfected`，平板按任务图钉显示其位置
+- feat(disguise): 新增 `PickUpOnReveal` —— 翻出时通过 `DropItem → AcquireItem` 把真实物品正常交给翻出者
 
 ## v1.5.1
 
