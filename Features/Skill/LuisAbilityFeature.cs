@@ -25,9 +25,9 @@ namespace HideAndSeek.Features.Skill
     ///      —— 箭头样式由 `ArrowStyle` 决定（默认 `Character` = 红毛同款的**角色箭头**，
     ///         贴图按目标角色取；`Corpse` = 地图零痕迹的尸体箭头），
     ///         窗口内挂在目标的 `Move` 上持续刷新 —— 两条通道的差别见 `SendTraceArrow`
-    ///   5. 被标记的目标被黑刀杀死 ⇒ 向所有人显示指向黑方的红毛箭头 N 秒（默认 10）
+    ///   5. 被标记的目标被黑方杀死 ⇒ 向所有人显示指向黑方的红毛箭头 N 秒（默认 10）
     ///      —— 复用同一条 `Player.SendTraceTarget → S_PIN_MOVE` 通道，自动跟随；
-    ///         用 `OnDeadMurder` Prefix 区分刀杀与 DT（DT 会写 Death* 字段）
+    ///         原版 `DeadDetective` 在 `OnDeadMurder` 不区分刀杀与 DT，本效果保持一致
     ///
     /// ⚠ 跨局必须清标记表：它按 PlayerId 索引，而座位号跨局会复用（今天已因此栽过两次）。
     /// </summary>
@@ -58,7 +58,7 @@ namespace HideAndSeek.Features.Skill
         public static ConfigEntry<string> ArrowStyle;
 
         [ConfigField(true,
-            "【黑刀箭头】被路易斯标记的目标被黑刀杀死时，向所有人显示指向黑方的红毛箭头。")]
+            "【黑刀箭头】被路易斯标记的目标被黑方杀死时（含 DT 处决），向所有人显示指向黑方的红毛箭头。")]
         public static ConfigEntry<bool> KnifeRevealEnabled;
 
         [ConfigField(10f,
@@ -413,8 +413,9 @@ namespace HideAndSeek.Features.Skill
         // → 客户端 ComplyRules 角色箭头，自动跟随目标；客户端按真实 PlayerId 复用
         // 同一个 pin，窗口内每秒补发是幂等的。
         //
-        // 必须挂在 OnDeadMurder 的 Prefix：DT 处决也会以 EDeathType.Murder 走到这里，
-        // 而 OnDeadMurder 方法体会清空 DeathCabinet；Postfix 已经分不清刀杀与 DT。
+        // 挂在 OnDeadMurder 的 Prefix：刀杀与 DT 都会以 EDeathType.Murder 走到这里。
+        // 原版 DeadDetective 的提示也在这个方法里，且**不区分**刀杀与 DT ——
+        // 所以这里同样不做 Death* 字段过滤，保持与原版/现有 DeadHook 的时停一致。
         [HarmonyPatch(typeof(GamePlayer), "OnDeadMurder")]
         [HarmonyPriority(Priority.First)]
         internal static class KnifeRevealHook
@@ -437,13 +438,6 @@ namespace HideAndSeek.Features.Skill
                 if (black.PublicInfo.PlayerId == luisPid
                     && (KnifeRevealSkipKillerIsLuis?.Value ?? true))
                     return;                                  // 与"效果对施加者无效"一致
-
-                // 刀杀 vs DT：DT 会先写这四个字段，刀杀全空。
-                if (__instance.DeathCabinet != null
-                    || __instance.DeathPondStageId != 0
-                    || __instance.DeathOccultStageId != 0
-                    || __instance.DeathWarp != null)
-                    return;
 
                 var room = GameRoom.Instance;
                 if (room?.State != EGameState.Survive)
@@ -471,7 +465,7 @@ namespace HideAndSeek.Features.Skill
 
                 int sent = SendKnifeReveal(room, black, remove: false);
                 Plugin.Log.LogInfo(
-                    $"[HS] LuisAbility：路易斯 #{luisPid} 的标记目标 #{deadPid} 被黑刀杀死，"
+                    $"[HS] LuisAbility：路易斯 #{luisPid} 的标记目标 #{deadPid} 被黑方杀死，"
                     + $"已向 {sent} 人显示指向黑方 #{black.PublicInfo.PlayerId} 的箭头 {secs:F0} 秒。");
             }
         }

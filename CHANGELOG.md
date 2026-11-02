@@ -8,7 +8,7 @@
 
 - merge(disguise): 完整并入 `feat/item-disguise` —— 伪装限速、丢弃/拾取先解除、尸体安全位置、空壳旁观/视觉空壳等（保留 dev 的 TeamMode、任务图钉、AlwaysMounted 热切换）
 - feat(disguise): 伪装限速改为 `RefreshSpeed` Postfix 的额外乘区，与 Slow/Exhausted、黑方 `/cre s` 升级叠乘；修复黑方伪装时速度被重算顶掉
-- feat(luis): 被标记目标被黑刀杀死时，向全场（默认除黑方）发送指向黑方的红毛角色箭头 10 秒；走现有 `Player.SendTraceTarget → S_PIN_MOVE` 通道，`OnDeadMurder` Prefix 区分刀杀与 DT
+- feat(luis): 被标记目标被黑方杀死时（含 DT 处决），向全场（默认除黑方）发送指向黑方的红毛角色箭头 10 秒；走现有 `Player.SendTraceTarget → S_PIN_MOVE` 通道，与原版 `DeadDetective` 一样不区分刀杀/DT
 - feat(disguise): `[ItemDisguise].Enabled` 改为 `AlwaysMounted` 热开关；局内关闭立即清除伪装，重新开启无需重启
 - feat(disguise): 阵营开关合并为 `TeamMode`（`WhiteOnly` / `Both` / `BlackOnly`）；旧的两个 bool 由迁移自动折算
 - feat(disguise): 伪装成任务物品时，假物品复制 `MissionType`/`IsInfected`，平板按任务图钉显示其位置
