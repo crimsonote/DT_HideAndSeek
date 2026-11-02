@@ -53,6 +53,13 @@ namespace HideAndSeek.Features.Disguise
             Min = 1f, Max = 10f)]
         public static ConfigEntry<int> StandSeconds;
 
+        [ConfigField("All",
+            "启用范围（段开关 Enabled 仍是总开关）：\n" +
+            "All = 经典局与非经典局都启用\n" +
+            "ClassicOnly = 只在经典/传统模式局启用（非经典局关闭）\n" +
+            "NonClassicOnly = 只在非经典局启用（经典局关闭）")]
+        public static ConfigEntry<string> EnableRounds;
+
         [ConfigField(450f,
             "黑方/其他玩家按 E 翻出伪装的最大距离。",
             Min = 100f, Max = 1000f)]
@@ -110,6 +117,12 @@ namespace HideAndSeek.Features.Disguise
             Min = 0f, Max = 2f)]
         public static ConfigEntry<float> MoveRevealGrace;
 
+        [ConfigField(0.3f,
+            "伪装状态下的移动速度上限系数（0.3 = 原速的 30%）。0.1~1.0，1.0 表示不限制；"
+            + "解除伪装/死亡/回大厅时恢复原速度。",
+            Min = 0.1f, Max = 1f)]
+        public static ConfigEntry<float> MaxMoveSpeedFactor;
+
         // ══ 状态 ══════════════════════════════════════════════════════
 
         private const int FakeIdBase = -1000000;
@@ -125,11 +138,14 @@ namespace HideAndSeek.Features.Disguise
             public DeviceInfo FakeInfo;
             public bool HasFake;
             public PosInfo LastPos;
+            /// <summary>最近一个“尸体偏移 ±100 后仍在地图内、且 Area 存在”的位置。</summary>
+            public PosInfo SafePos;
             public float StableSince;
             public float NextFollow;
             public float NextGhost;
             public float MoveCheckAfter;
             public bool PrevKeepItemOnHide;
+            public float PrevSpeed;
         }
 
         private static readonly Dictionary<int, DisguiseState> ByPlayer =
@@ -137,6 +153,35 @@ namespace HideAndSeek.Features.Disguise
 
         private static readonly Dictionary<int, DisguiseState> ByFakeId =
             new Dictionary<int, DisguiseState>();
+
+        /// <summary>
+        /// 已进入「空壳旁观」转换流程、但还没有 HasFake 的玩家。
+        /// 这些人的 ConvertToDummy() 会触发 OnDamagedEvent → DropItem；
+        /// 必须在 DropItemHook 里拦住，否则 Arming 的手持物被丢掉，
+        /// StartDisguise 会在空壳上直接 RemoveState。
+        /// </summary>
+        private static readonly HashSet<int> ShellArmingIds = new HashSet<int>();
+
+        /// <summary>
+        /// 传统模式「空壳旁观」把原 Player 继承成 dummy 空壳前的准备：
+        ///   · 已完成的伪装保留：假物品/KeepItemOnHide/State=Hide 全部留给原空壳；
+        ///   · 未完成的 Arming 也保留：切阶段前刚开始蹲的白方继续计时，完成后假物品挂到 dummy；
+        ///   · 只给 Arming 打一个“转换期间别掉手持物”的标记。
+        /// </summary>
+        internal static void PrepareForShell(GamePlayer player)
+        {
+            if (player?.PublicInfo == null)
+                return;
+
+            int pid = player.PublicInfo.PlayerId;
+            if (!ByPlayer.TryGetValue(pid, out DisguiseState st))
+                return;
+
+            if (st.HasFake)
+                return;
+
+            ShellArmingIds.Add(pid);
+        }
 
         private static readonly Dictionary<int, float> CooldownUntil =
             new Dictionary<int, float>();
@@ -147,12 +192,33 @@ namespace HideAndSeek.Features.Disguise
             && GameRoom.Instance != null
             && GameRoom.Instance.State == EGameState.Survive;
 
+        /// <summary>
+        /// 本局是否允许物品伪装。
+        /// 经典局判定复用 TraditionalModeFeature.ActiveThisRound（开局锁存）。
+        /// </summary>
+        private static bool EnabledThisRound
+        {
+            get
+            {
+                if (!Active)
+                    return false;
+
+                string mode = EnableRounds?.Value?.Trim();
+                bool classic = TraditionalModeFeature.ActiveThisRound;
+                if (string.Equals(mode, "ClassicOnly", global::System.StringComparison.OrdinalIgnoreCase))
+                    return classic;
+                if (string.Equals(mode, "NonClassicOnly", global::System.StringComparison.OrdinalIgnoreCase))
+                    return !classic;
+                return true;
+            }
+        }
+
         // ══ 生命周期 ══════════════════════════════════════════════════
 
         /// <summary>地面物品进背包后开始计时。只处理白方、存活、非 Hide/Sit。</summary>
         private static void BeginArming(GamePlayer player)
         {
-            if (!Active || player == null || player.PublicInfo == null)
+            if (!EnabledThisRound || player == null || player.PublicInfo == null)
                 return;
             if (!player.IsAlive || player.IsSpectator || player.IsDummy)
                 return;
@@ -225,9 +291,21 @@ namespace HideAndSeek.Features.Disguise
                 return;
             }
 
+            PosInfo safePos = CorpseSafeClamp(player.PublicInfo.Pos);
+            if (safePos == null || !IsCorpseSafePosition(safePos))
+            {
+                Plugin.Log.LogWarning(
+                    $"[HS] ItemDisguise：#{st.PlayerId} 当前位置无法安全创建尸体，取消本次伪装。");
+                RemoveState(st);
+                return;
+            }
+            st.SafePos = safePos;
+
             st.PrevKeepItemOnHide = player.KeepItemOnHide;
+            st.PrevSpeed = player.PrivateInfo?.Speed ?? 0f;
             st.FakeId = FakeIdBase - st.PlayerId;
             st.HasFake = true;
+            ShellArmingIds.Remove(st.PlayerId);
 
             // 服务端逻辑状态：Hide。StartState(Hide) 会锁技能、从观察者列表移除；
             // KeepItemOnHide 必须提前置 true，否则手持物会被 DropItem。
@@ -236,6 +314,8 @@ namespace HideAndSeek.Features.Disguise
 
             // 骗本人客户端：让它以为自己是 Idle，这样它会真实移动并发送 C_MOVE。
             SendLocalNormal(player);
+            ApplyDisguiseSpeed(st);
+            TraditionalModeFeature.SyncVisualShell(player, "disguise");
 
             CreateFakeDevice(st);
             ByFakeId[st.FakeId] = st;
@@ -321,20 +401,32 @@ namespace HideAndSeek.Features.Disguise
 
             int pid = st.PlayerId;
             ByPlayer.Remove(pid);
+            ShellArmingIds.Remove(pid);
             RemoveFake(st);
 
             GamePlayer player = st.Player;
-            if (player != null && player.Session != null)
+            if (player != null)
             {
-                // ⚠ 顺序不能反：必须在 KeepItemOnHide 仍为 true 时切 Idle，
-                // 否则 EndState(Hide) 会把刚保住的手持物掉出来。
+                // 翻出后先落到“尸体偏移也安全”的位置，避免随后刀杀时
+                // Corpse.CheckDownDirection 越界/Area=null 中断 OnDead。
+                if (player.IsAlive && st.SafePos != null
+                    && IsCorpseSafePosition(st.SafePos))
+                {
+                    player.PublicInfo.Pos = st.SafePos;
+                }
+
+                // 服务端状态必须恢复，即使空壳的 Session 已置空（黑方 E 翻出时）。
+                // 只有 Move（需要真实 session 发包）受 session 限制。
                 if (player.IsAlive && player.State == EPlayerState.Hide)
                     player.State = EPlayerState.Idle;
 
                 player.KeepItemOnHide = st.PrevKeepItemOnHide;
+                RestoreSpeed(st);
 
-                if (player.IsAlive)
+                if (player.IsAlive && player.Session != null)
                     player.Move(player.PublicInfo.Pos);
+
+                TraditionalModeFeature.SyncVisualShell(player, "reveal");
             }
 
             CooldownUntil[pid] = UnityEngine.Time.time + ReDisguiseCooldown.Value;
@@ -350,13 +442,19 @@ namespace HideAndSeek.Features.Disguise
                 return;
 
             ByPlayer.Remove(st.PlayerId);
+            ShellArmingIds.Remove(st.PlayerId);
             RemoveFake(st);
             if (st.Player != null)
+            {
                 st.Player.KeepItemOnHide = st.PrevKeepItemOnHide;
+                RestoreSpeed(st);
+                TraditionalModeFeature.SyncVisualShell(st.Player, "remove-state");
+            }
         }
 
         private static void ClearAll()
         {
+            ShellArmingIds.Clear();
             if (ByPlayer.Count == 0)
                 return;
 
@@ -364,12 +462,13 @@ namespace HideAndSeek.Features.Disguise
             {
                 RemoveFake(st);
                 GamePlayer player = st.Player;
-                if (player != null && player.Session != null)
+                if (player != null)
                 {
                     if (player.IsAlive && player.State == EPlayerState.Hide)
                         player.State = EPlayerState.Idle;
                     player.KeepItemOnHide = st.PrevKeepItemOnHide;
                 }
+                RestoreSpeed(st);
             }
 
             ByPlayer.Clear();
@@ -387,6 +486,38 @@ namespace HideAndSeek.Features.Disguise
             });
         }
 
+        /// <summary>伪装期间降速：只改客户端 PrivateInfo.Speed，不解除伪装。</summary>
+        private static void ApplyDisguiseSpeed(DisguiseState st)
+        {
+            if (st?.Player == null || st.PrevSpeed <= 0f)
+                return;
+            float target = st.PrevSpeed * MaxMoveSpeedFactor.Value;
+            SetSpeed(st.Player, target);
+        }
+
+        /// <summary>解除伪装/死亡/回大厅时恢复原速度。</summary>
+        private static void RestoreSpeed(DisguiseState st)
+        {
+            if (st?.Player == null || st.PrevSpeed <= 0f)
+                return;
+            SetSpeed(st.Player, st.PrevSpeed);
+        }
+
+        private static void SetSpeed(GamePlayer player, float speed)
+        {
+            if (player?.PublicInfo == null || player.PrivateInfo == null)
+                return;
+            player.PrivateInfo.Speed = speed;
+            if (player.Session != null && player.IsAlive)
+            {
+                player.Session.Send(new S_MODIFY_MY_PLAYER
+                {
+                    Type = EModifyMyPlayerEvent.ChangeSpeed,
+                    Value = speed
+                });
+            }
+        }
+
         /// <summary>自嗨虚影：只发给本人，客户端会把它挂到 MyPlayer 身上。</summary>
         private static void PulseGhost(DisguiseState st)
         {
@@ -401,6 +532,47 @@ namespace HideAndSeek.Features.Disguise
                 Pos = player.PublicInfo.Pos.Clone()
             });
             st.NextGhost = UnityEngine.Time.time + GhostInterval.Value;
+        }
+
+        private const float CorpseSafeMargin = 100f;
+
+        /// <summary>
+        /// 尸体位置会以死亡点为中心再偏移 ±100（Corpse.CheckDownDirection / Construct），
+        /// 因此伪装移动必须保证“偏移后的点”仍在地图数组内且能取到 Area；
+        /// 否则 CreateCorpse 会抛异常，OnDead 会在 S_DEAD 之后中断。
+        /// </summary>
+        private static bool IsCorpseSafePosition(PosInfo pos)
+        {
+            if (pos == null || Managers.Data?.MapData == null || AreaManager.Instance == null)
+                return false;
+
+            var map = Managers.Data.MapData;
+            float minX = map.MapOffset.X * 224f + CorpseSafeMargin;
+            float maxX = (map.MapOffset.X + map.MapSize.X) * 224f - CorpseSafeMargin;
+            float minY = map.MapOffset.Y * 224f + CorpseSafeMargin;
+            float maxY = (map.MapOffset.Y + map.MapSize.Y) * 224f - CorpseSafeMargin;
+            if (pos.X < minX || pos.X > maxX || pos.Y < minY || pos.Y > maxY)
+                return false;
+
+            return AreaManager.Instance.ValidPosition(pos)
+                && AreaManager.Instance.GetArea(pos) != null;
+        }
+
+        private static PosInfo CorpseSafeClamp(PosInfo pos)
+        {
+            if (pos == null || Managers.Data?.MapData == null)
+                return null;
+
+            var map = Managers.Data.MapData;
+            float minX = map.MapOffset.X * 224f + CorpseSafeMargin;
+            float maxX = (map.MapOffset.X + map.MapSize.X) * 224f - CorpseSafeMargin;
+            float minY = map.MapOffset.Y * 224f + CorpseSafeMargin;
+            float maxY = (map.MapOffset.Y + map.MapSize.Y) * 224f - CorpseSafeMargin;
+            return new PosInfo
+            {
+                X = UnityEngine.Mathf.Clamp(pos.X, minX, maxX),
+                Y = UnityEngine.Mathf.Clamp(pos.Y, minY, maxY)
+            };
         }
 
         private static bool IsBlack(GamePlayer player)
@@ -499,6 +671,8 @@ namespace HideAndSeek.Features.Disguise
             {
                 if (player == null)
                     return true;
+                if (!EnabledThisRound)
+                    return true;
 
                 if (ByFakeId.TryGetValue(itemId, out DisguiseState st))
                 {
@@ -519,7 +693,13 @@ namespace HideAndSeek.Features.Disguise
                 }
 
                 if (IsDisguised(player))
-                    return false;
+                {
+                    // 真实地面物品：先解除伪装，再让原版正常拾取。
+                    // 不能继续 return false —— 客户端会先预测拾取，服务端拒绝后无法回滚。
+                    if (ByPlayer.TryGetValue(player.PublicInfo.PlayerId, out DisguiseState acqSt))
+                        Reveal(acqSt, "acquire");
+                    return true;
+                }
 
                 return true;
             }
@@ -543,8 +723,18 @@ namespace HideAndSeek.Features.Disguise
             [HarmonyPrefix]
             private static bool Prefix(GamePlayer player)
             {
-                return player == null
-                    || !IsDisguised(player);
+                if (player?.PublicInfo == null)
+                    return true;
+                if (IsDisguised(player))
+                {
+                    // 伪装是“持有物品并静止”换来的；丢弃手持物必须真正结束伪装，
+                    // 否则客户端已经本地丢掉、服务端还保留 Hand/伪装 ⇒ 状态不同步。
+                    if (ByPlayer.TryGetValue(player.PublicInfo.PlayerId, out DisguiseState dropSt))
+                        Reveal(dropSt, "drop");
+                    return true;   // 解除后让原版真正把 Hand 丢到地上
+                }
+
+                return !ShellArmingIds.Contains(player.PublicInfo.PlayerId);
             }
         }
 
@@ -608,13 +798,13 @@ namespace HideAndSeek.Features.Disguise
             [HarmonyPrefix]
             private static bool Prefix(GamePlayer player, C_MOVE pkt)
             {
-                if (!Active || player == null || pkt == null)
+                if (!EnabledThisRound || player == null || pkt == null)
                     return true;
                 if (!ByPlayer.TryGetValue(player.PublicInfo.PlayerId, out DisguiseState st))
                     return true;
                 if (!st.HasFake || !player.IsAlive || player.State != EPlayerState.Hide)
                     return true;
-                if (!AreaManager.Instance.ValidPosition(pkt.Pos))
+                if (!IsCorpseSafePosition(pkt.Pos))
                     return false;
 
                 float dx = player.PublicInfo.Pos.X - pkt.Pos.X;
@@ -635,6 +825,10 @@ namespace HideAndSeek.Features.Disguise
                         $"[HS] ItemDisguise：#{player.PublicInfo.PlayerId} 移动解除判定 "
                         + $"isMove={pkt.IsMove} dist2={dist2:F2}");
                     Reveal(st, "move");
+                    // Reveal 会把位置落回 SafePos；这一包也必须用安全位置，
+                    // 否则原版 HandleMove 会把人又送回尸体偏移越界的边缘。
+                    if (st.SafePos != null)
+                        pkt.Pos = st.SafePos;
                     // 让原版 HandleMove 继续用 Idle 状态处理这一包移动。
                     return true;
                 }
@@ -652,6 +846,7 @@ namespace HideAndSeek.Features.Disguise
                 player.Velocity = pkt.Velocity;
                 player.IsMove = pkt.IsMove;
                 player.Move(pkt.Pos);
+                st.SafePos = pkt.Pos.Clone();
                 SyncFake(st, false);
                 return false;
             }
@@ -664,7 +859,7 @@ namespace HideAndSeek.Features.Disguise
             [HarmonyPostfix]
             private static void Postfix()
             {
-                if (!Active)
+                if (!EnabledThisRound)
                 {
                     ClearAll();
                     return;

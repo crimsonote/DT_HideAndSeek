@@ -105,7 +105,7 @@
 | 黑方公开（初版） | `RevealBlackOnKnife` 的时序调查 + 首版实现（只改 `Features/Broadcast/BroadcastFeature.cs`），在独立 worktree 分支 `feat/black-reveal` 上完成 | `../../.tmps/黑方公开-报告.md` | 已被取代 |
 | 黑方公开（修订） | 最终取到的是**中文名**（`黑方是「露娜」(昵称)`），不是英文键 `Luna`；按五条纠正修订（文案 / 删独立消息 / 合并位置 / 发信机 / 默认值） | `../../.tmps/黑方公开-修订报告.md` | 已落地 |
 | 电箱 / 箭头 / 黑灯 | 三个症状一个根因：`BecomeBlackHook` 是**二级嵌套类**从未挂载（"看不到但能破坏"）；"箭头" = `S_NOTIFY_ARROW{FuseboxArrow}`，与 `Color` / `Dark` / `MasterMind` 无关，判据只有"电箱 `!IsLight`"+"断电那刻活着" | `../../.tmps/FuseboxReveal_Arrow_Darkness_调查报告.md` | 已落地 |
-| 场景箭头 vs 平板 pin | 世界箭头 = `UI_Arrow` + `EArrowType.CharacterArrow`，要求 pin ID 能查到 `Player`；`S_PIN_MOVE` 的同一个 `Type` **无条件**喂给 `UI_GameScene` + `UI_GameTablet` ⇒ "只要箭头、不要平板痕迹"在房主端**做不到**，唯一路是 `S_NOTIFY_ARROW` | `../../.tmps/场景箭头-调查.md` | 已落地 |
+| 场景箭头 vs 平板 pin | 指向真实角色的红毛箭头 = `S_PIN_MOVE{Type=真实PlayerId}`（`RefreshComplyRulesPin` 才加载角色 `_Map_Black` Mark）；`S_NOTIFY_ARROW{CharacterArrow}` 不设 Mark，只是 prefab 默认图，会看成“箭头指自己”。平板 pin 痕迹房主端无法避免 | `../../.tmps/场景箭头-调查.md` | 已落地（2026-10-26 修正） |
 
 ### 3.4 幽灵、死亡与刀杀判定（5 份）
 
