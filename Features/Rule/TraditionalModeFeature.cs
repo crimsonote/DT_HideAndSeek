@@ -870,6 +870,9 @@ namespace HideAndSeek.Features.Rule
         [HarmonyPatch(typeof(GameRoom), nameof(GameRoom.HandleEnterPlayer))]
         internal static class JoinSeatResyncHook
         {
+            // 与上游 Patch.EnterPlayer 的 Prefix 同点：座位表必须在原版/上游分配座位之前
+            // 重同步，否则空壳占位会被再分配一次。模式关闭时本钩子只做只读同步。
+            [HarmonyPriority(Priority.First)]
             [HarmonyPrefix]
             private static void Prefix(GameRoom __instance)
             {
