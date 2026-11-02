@@ -7,6 +7,7 @@
 ## 未发布
 
 - merge(disguise): 完整并入 `feat/item-disguise` —— 伪装限速、丢弃/拾取先解除、尸体安全位置、空壳旁观/视觉空壳等（保留 dev 的 TeamMode、任务图钉、AlwaysMounted 热切换）
+- ui(traditional): 大厅设置页移除「黑找阶段白方空壳旁观」；该实验项只保留在 DT_Tools 配置页 `[TraditionalMode] ShellSpectator`
 - feat(disguise): 伪装限速改为 `RefreshSpeed` Postfix 的额外乘区，与 Slow/Exhausted、黑方 `/cre s` 升级叠乘；修复黑方伪装时速度被重算顶掉
 - feat(luis): 被标记目标被黑方杀死时（含 DT 处决），向全场（默认除黑方）发送指向黑方的红毛角色箭头 10 秒；走现有 `Player.SendTraceTarget → S_PIN_MOVE` 通道，与原版 `DeadDetective` 一样不区分刀杀/DT
 - feat(disguise): `[ItemDisguise].Enabled` 改为 `AlwaysMounted` 热开关；局内关闭立即清除伪装，重新开启无需重启

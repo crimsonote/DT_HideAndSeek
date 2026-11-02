@@ -52,9 +52,8 @@ namespace HideAndSeek.Features.UI
                 LobbySettingItem.Toggle("traditional_end_at_30", "倒计时 30 秒时提前结束",
                     () => TraditionalModeFeature.EndAtThirty),
 
-                // 黑找阶段：白方真人变幽灵，原 Player 继承为 dummy 空壳。
-                LobbySettingItem.Toggle("traditional_shell", "黑找阶段白方空壳旁观",
-                    () => TraditionalModeFeature.ShellSpectator),
+                // 黑找阶段的“空壳旁观”只保留 DT_Tools 配置页（[TraditionalMode] ShellSpectator）；
+                // 大厅设置页不再暴露这个实验项。
 
                 // 首刀保护：段 [FirstDeathProtect].ProtectEnabled。
                 // 上一局第一个死亡者，在本局有人死亡之前不会被杀（服务端吞刀 + 失败音效 + 提示攻击者）。

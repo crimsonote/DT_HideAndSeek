@@ -20,7 +20,8 @@ namespace HideAndSeek.Features.Rule
     ///      这一帧是「白方的躲藏准备时间」：黑方在数数，白方可以自由躲。
     ///   ② 第一段倒计时**不真正结束**：在剩余 1 秒时就切换到第二段（避免归 0 触发客户端问题），
     ///      把倒计时重置为「初始限制时间」，进入「黑方的寻找时间」。
-    ///      默认空壳旁观：真人变幽灵、原位置留 dummy 空壳；关闭后冻结全体白方。
+    ///      空壳旁观（实验，默认关闭；仅 DT_Tools 配置页可改）：真人变幽灵、原位置留 dummy 空壳；
+    ///      关闭后冻结全体白方。
     ///   ③ 第二段归零后走原版/本仓既有的胜负判定（其他判定不变）。
     ///   ④ 本局只重置一次；黑方之后掉刀再捡不再触发。
     ///   ⑤ 任务完成、黑方击杀都**不再改变倒计时**（任务仍推进进度，只是不加/减时间）。
@@ -31,7 +32,7 @@ namespace HideAndSeek.Features.Rule
     ///   · 状态在 <c>StartSurvive</c> 一次性锁存（设置页只在大厅可改），
     ///     所以不存在「局内热切换」导致的活动状态清理问题；关总开关 <c>HS_Mode</c> 仍即时生效。
     ///   · 旧冻结用 `EBuffType.Stop`（只锁操作，不 `CancelAllInteract`）；
-    ///     默认空壳旁观改为 ConvertToDummy + 同一 Session 重进 spectator。
+    ///     空壳旁观改为 ConvertToDummy + 同一 Session 重进 spectator（默认关闭）。
     ///     黑方计数仍用 `EBuffType.TheWorld`（灰屏时停观感）。
     ///   · 第一段在 `RemainTime &lt;= 1` 时切换；`SurvivalTick` 是自续约的，
     ///     所以 Prefix 里**只改 RemainTime、返回 true**，绝不 `return false` 阻断循环。
@@ -39,7 +40,7 @@ namespace HideAndSeek.Features.Rule
     /// </summary>
     [PatchFeature(
         section: "TraditionalMode",
-        description: "传统模式：黑方拿刀后等待 N 秒（冻结黑方、倒计时设为 N），随后把倒计时重置为初始限制并进入黑找阶段（默认空壳旁观，可关回 Stop 冻结）；只重置一次，任务与击杀不再改变倒计时。",
+        description: "传统模式：黑方拿刀后等待 N 秒（冻结黑方、倒计时设为 N），随后把倒计时重置为初始限制并进入黑找阶段（空壳旁观默认关闭、仅 DT_Tools 可改，关闭时走 Stop 冻结）；只重置一次，任务与击杀不再改变倒计时。",
         defaultEnabled: true,
         side: FeatureSide.Host)]
     internal static class TraditionalModeFeature
@@ -63,7 +64,8 @@ namespace HideAndSeek.Features.Rule
         public static ConfigEntry<bool> EndAtThirty;
 
         [ConfigField(false,
-            "空壳旁观（实验，默认关闭）：黑找阶段让白方真人客户端走原版死亡幽灵视角，" +
+            "空壳旁观（实验，默认关闭；仅 DT_Tools 配置页可改，大厅设置页已移除）：" +
+            "黑找阶段让白方真人客户端走原版死亡幽灵视角，" +
             "服务端保留原 ID 的 dummy 空壳（可被黑刀、计入白方存活），另建一个新 ID 的旁观幽灵承载移动/区域。" +
             "关闭则沿用 Stop 冻结。")]
         public static ConfigEntry<bool> ShellSpectator;
