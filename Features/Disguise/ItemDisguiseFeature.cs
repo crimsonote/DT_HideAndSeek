@@ -118,8 +118,8 @@ namespace HideAndSeek.Features.Disguise
         public static ConfigEntry<float> MoveRevealGrace;
 
         [ConfigField(0.3f,
-            "伪装状态下的移动速度上限系数（0.3 = 原速的 30%）。0.1~1.0，1.0 表示不限制；"
-            + "解除伪装/死亡/回大厅时恢复原速度。",
+            "伪装状态的额外速度乘区（0.3 = 最终速度 ×0.3）。0.1~1.0，1.0 表示不限制；"
+            + "与 Slow/Exhausted、黑方速度升级等乘区叠加；解除伪装/死亡/回大厅时恢复。",
             Min = 0.1f, Max = 1f)]
         public static ConfigEntry<float> MaxMoveSpeedFactor;
 
@@ -486,21 +486,55 @@ namespace HideAndSeek.Features.Disguise
             });
         }
 
-        /// <summary>伪装期间降速：只改客户端 PrivateInfo.Speed，不解除伪装。</summary>
+        /// <summary>
+        /// 伪装期间降速：不要在这里直接乘一次。
+        /// 真正的乘区挂在 <see cref="BuffComponent.RefreshSpeed"/> 的 Postfix，
+        /// 这样黑方 /cre s、Slow/Exhausted 等任何重算都会重新经过伪装乘区。
+        /// </summary>
         private static void ApplyDisguiseSpeed(DisguiseState st)
         {
-            if (st?.Player == null || st.PrevSpeed <= 0f)
+            if (st?.Player == null)
                 return;
-            float target = st.PrevSpeed * MaxMoveSpeedFactor.Value;
-            SetSpeed(st.Player, target);
+            st.Player.BuffComponent?.RefreshSpeed();
         }
 
-        /// <summary>解除伪装/死亡/回大厅时恢复原速度。</summary>
+        /// <summary>解除伪装/死亡/回大厅时恢复：优先按当前 Buff/升级重新计算，避免旧值吃掉中途升级。</summary>
         private static void RestoreSpeed(DisguiseState st)
         {
-            if (st?.Player == null || st.PrevSpeed <= 0f)
+            if (st?.Player == null)
                 return;
-            SetSpeed(st.Player, st.PrevSpeed);
+
+            if (st.Player.IsAlive && st.Player.State != EPlayerState.Hide)
+                st.Player.BuffComponent?.RefreshSpeed();
+            else if (st.PrevSpeed > 0f)
+                SetSpeed(st.Player, st.PrevSpeed);
+        }
+
+        /// <summary>
+        /// 伪装限速是**额外乘区**：排在所有速度 Postfix 之后，
+        /// 对最终速度再乘 <see cref="MaxMoveSpeedFactor"/>。
+        /// Slow/Exhausted 已经在 SpeedDelta 里；黑方升级由 SpeedBoost 的 Postfix 先乘。
+        /// </summary>
+        [HarmonyPatch(typeof(BuffComponent), nameof(BuffComponent.RefreshSpeed))]
+        internal static class RefreshSpeedHook
+        {
+            [HarmonyPriority(Priority.Last)]
+            [HarmonyPostfix]
+            private static void Postfix(BuffComponent __instance)
+            {
+                if (!Active)
+                    return;
+
+                var player = __instance?.Owner;
+                if (!IsDisguised(player))
+                    return;
+
+                float factor = MaxMoveSpeedFactor?.Value ?? 1f;
+                if (factor >= 0.999f)
+                    return;
+
+                SetSpeed(player, player.PrivateInfo.Speed * factor);
+            }
         }
 
         private static void SetSpeed(GamePlayer player, float speed)

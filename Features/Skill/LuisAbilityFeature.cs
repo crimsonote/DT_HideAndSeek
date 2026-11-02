@@ -25,6 +25,9 @@ namespace HideAndSeek.Features.Skill
     ///      —— 箭头样式由 `ArrowStyle` 决定（默认 `Character` = 红毛同款的**角色箭头**，
     ///         贴图按目标角色取；`Corpse` = 地图零痕迹的尸体箭头），
     ///         窗口内挂在目标的 `Move` 上持续刷新 —— 两条通道的差别见 `SendTraceArrow`
+    ///   5. 被标记的目标被黑刀杀死 ⇒ 向所有人显示指向黑方的红毛箭头 N 秒（默认 10）
+    ///      —— 复用同一条 `Player.SendTraceTarget → S_PIN_MOVE` 通道，自动跟随；
+    ///         用 `OnDeadMurder` Prefix 区分刀杀与 DT（DT 会写 Death* 字段）
     ///
     /// ⚠ 跨局必须清标记表：它按 PlayerId 索引，而座位号跨局会复用（今天已因此栽过两次）。
     /// </summary>
@@ -54,8 +57,34 @@ namespace HideAndSeek.Features.Skill
             "Corpse    = 「尸体箭头」（原版尸体通报那种箭头）：只走 UI_Arrow，**地图与平板零痕迹**。")]
         public static ConfigEntry<string> ArrowStyle;
 
+        [ConfigField(true,
+            "【黑刀箭头】被路易斯标记的目标被黑刀杀死时，向所有人显示指向黑方的红毛箭头。")]
+        public static ConfigEntry<bool> KnifeRevealEnabled;
+
+        [ConfigField(10f,
+            "【黑刀箭头】持续秒数。走与 15 秒追踪相同的 S_PIN_MOVE 角色箭头通道。",
+            Min = 1f, Max = 30f)]
+        public static ConfigEntry<float> KnifeRevealSeconds;
+
+        [ConfigField(false,
+            "【黑刀箭头】是否也发给黑方本人（默认不发；发给他也只是指向自己）。")]
+        public static ConfigEntry<bool> KnifeRevealIncludeBlack;
+
+        [ConfigField(true,
+            "【黑刀箭头】凶手是路易斯自己时跳过（与「效果对施加者无效」一致）。")]
+        public static ConfigEntry<bool> KnifeRevealSkipKillerIsLuis;
+
         /// <summary>被标记的目标 PlayerId → 标记他的路易斯 PlayerId。</summary>
         private static readonly Dictionary<int, int> MarkedBy = new Dictionary<int, int>();
+
+        /// <summary>正在被“黑刀箭头”通报的黑方：对象引用 + 到期时刻（SurviveTime）。</summary>
+        private sealed class KnifeReveal
+        {
+            public GamePlayer Killer;
+            public float Until;
+        }
+
+        private static readonly List<KnifeReveal> KnifeReveals = new List<KnifeReveal>();
 
         /// <summary>路易斯 PlayerId → 追踪到期时刻（SurviveTime）。</summary>
         private static readonly Dictionary<int, float> TraceUntil = new Dictionary<int, float>();
@@ -106,6 +135,9 @@ namespace HideAndSeek.Features.Skill
 
         private static bool IsLuis(GamePlayer p)
             => p?.SkillComponent?.Data != null && p.SkillComponent.Data.Type == ESkillType.Telekinesis;
+
+        private static bool IsBlack(GamePlayer p)
+            => p != null && (p.Color == EPlayerColor.Black || p.Color == EPlayerColor.Dark);
 
         // ── ① 记录标记：原版给目标挂 DeadDetective 的那一刻 ──
         [HarmonyPatch(typeof(SkillComponent), "UseTelekinesis")]
@@ -372,6 +404,146 @@ namespace HideAndSeek.Features.Skill
                 Plugin.Log.LogInfo(
                     $"[HS] LuisAbility：标记目标 #{deadPid} 已死亡，凶手 #{killer?.PublicInfo?.PlayerId ?? 0}"
                     + (killerIsLuis ? "（是路易斯自己，豁免）" : "，已施加时停与力竭") + "。");
+            }
+        }
+
+        // ── ②b 黑刀箭头：标记目标被黑刀杀死 ⇒ 全员看到指向黑方的红毛箭头 ──
+        //
+        // 复用路易斯 15 秒追踪的同一条通道：Player.SendTraceTarget → S_PIN_MOVE
+        // → 客户端 ComplyRules 角色箭头，自动跟随目标；客户端按真实 PlayerId 复用
+        // 同一个 pin，窗口内每秒补发是幂等的。
+        //
+        // 必须挂在 OnDeadMurder 的 Prefix：DT 处决也会以 EDeathType.Murder 走到这里，
+        // 而 OnDeadMurder 方法体会清空 DeathCabinet；Postfix 已经分不清刀杀与 DT。
+        [HarmonyPatch(typeof(GamePlayer), "OnDeadMurder")]
+        [HarmonyPriority(Priority.First)]
+        internal static class KnifeRevealHook
+        {
+            [HarmonyPrefix]
+            private static void Prefix(GamePlayer __instance, GamePlayer black)
+            {
+                if (ModeRuntime.Bypass || TraditionalModeFeature.BanSkillExtras)
+                    return;
+                if (KnifeRevealEnabled == null || !KnifeRevealEnabled.Value)
+                    return;
+                if (__instance?.PublicInfo == null || black?.PublicInfo == null)
+                    return;
+                if (!IsBlack(black))
+                    return;                                  // 只认黑/暗方的刀
+
+                int deadPid = __instance.PublicInfo.PlayerId;
+                if (!MarkedBy.TryGetValue(deadPid, out int luisPid))
+                    return;                                  // 不是路易斯标记的对象
+                if (black.PublicInfo.PlayerId == luisPid
+                    && (KnifeRevealSkipKillerIsLuis?.Value ?? true))
+                    return;                                  // 与"效果对施加者无效"一致
+
+                // 刀杀 vs DT：DT 会先写这四个字段，刀杀全空。
+                if (__instance.DeathCabinet != null
+                    || __instance.DeathPondStageId != 0
+                    || __instance.DeathOccultStageId != 0
+                    || __instance.DeathWarp != null)
+                    return;
+
+                var room = GameRoom.Instance;
+                if (room?.State != EGameState.Survive)
+                    return;
+
+                float secs = KnifeRevealSeconds?.Value ?? 10f;
+                if (secs <= 0f)
+                    return;
+
+                float until = Now + secs;
+                bool refreshed = false;
+                for (int i = 0; i < KnifeReveals.Count; i++)
+                {
+                    if (KnifeReveals[i].Killer?.PublicInfo?.PlayerId
+                        == black.PublicInfo.PlayerId)
+                    {
+                        KnifeReveals[i].Killer = black;
+                        KnifeReveals[i].Until = until;
+                        refreshed = true;
+                        break;
+                    }
+                }
+                if (!refreshed)
+                    KnifeReveals.Add(new KnifeReveal { Killer = black, Until = until });
+
+                int sent = SendKnifeReveal(room, black, remove: false);
+                Plugin.Log.LogInfo(
+                    $"[HS] LuisAbility：路易斯 #{luisPid} 的标记目标 #{deadPid} 被黑刀杀死，"
+                    + $"已向 {sent} 人显示指向黑方 #{black.PublicInfo.PlayerId} 的箭头 {secs:F0} 秒。");
+            }
+        }
+
+        /// <summary>给所有存活玩家发/撤“指向黑方”的红毛箭头（黑方本人按配置跳过）。</summary>
+        private static int SendKnifeReveal(GameRoom room, GamePlayer killer, bool remove)
+        {
+            var players = room?.Players;
+            if (players == null || killer?.PublicInfo == null)
+                return 0;
+
+            int killerPid = killer.PublicInfo.PlayerId;
+            bool includeBlack = KnifeRevealIncludeBlack?.Value ?? false;
+            int sent = 0;
+
+            for (int i = 0; i < players.Count; i++)
+            {
+                var watcher = players[i];
+                if (watcher?.Session == null || watcher.PublicInfo == null)
+                    continue;
+                if (watcher.PublicInfo.PlayerId == killerPid && !includeBlack)
+                    continue;
+
+                try
+                {
+                    watcher.SendTraceTarget(killer, isForce: !remove, isRemove: remove);
+                    sent++;
+                }
+                catch (global::System.Exception ex)
+                {
+                    Plugin.Log.LogWarning(
+                        $"[HS] LuisAbility：黑刀箭头发给 #{watcher.PublicInfo.PlayerId} 失败 — {ex.Message}");
+                }
+            }
+
+            return sent;
+        }
+
+        /// <summary>每秒补发 / 到期撤销黑刀箭头；不依赖 MarkedBy 是否还有记录。</summary>
+        [HarmonyPatch(typeof(GameRoom), "SurvivalTick")]
+        internal static class KnifeRevealTickHook
+        {
+            [HarmonyPostfix]
+            private static void Postfix(GameRoom __instance)
+            {
+                if (ModeRuntime.Bypass || TraditionalModeFeature.BanSkillExtras
+                    || KnifeReveals.Count == 0)
+                    return;
+                if (__instance?.Players == null || __instance.State != EGameState.Survive)
+                    return;
+
+                float now = Now;
+                for (int i = KnifeReveals.Count - 1; i >= 0; i--)
+                {
+                    var r = KnifeReveals[i];
+                    bool expired = now >= r.Until
+                        || r.Killer?.PublicInfo == null
+                        || !r.Killer.IsAlive;
+                    if (!expired)
+                    {
+                        // S_PIN_MOVE 是幂等的；客户端按 PlayerId 复用同一个角色箭头，
+                        // 每秒补发只是兜底"被别的删箭头包清掉"。
+                        SendKnifeReveal(__instance, r.Killer, remove: false);
+                        continue;
+                    }
+
+                    KnifeReveals.RemoveAt(i);
+                    int n = SendKnifeReveal(__instance, r.Killer, remove: true);
+                    Plugin.Log.LogInfo(
+                        $"[HS] LuisAbility：黑刀箭头结束（黑方 #{r.Killer?.PublicInfo?.PlayerId ?? 0}），"
+                        + $"已向 {n} 人撤销。");
+                }
             }
         }
 
@@ -648,6 +820,7 @@ namespace HideAndSeek.Features.Skill
             TraceUntil.Clear();
             NextTraceAt.Clear();
             TraceMarks.Clear();
+            KnifeReveals.Clear();
             FrozenCd.Clear();          // CD 冻结表同理：不清会把上局的"冻结"带进新局
             _pendingFreezePid = -1;    // 一次性记号，跨局也清掉
         }

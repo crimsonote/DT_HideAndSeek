@@ -49,8 +49,12 @@ namespace HideAndSeek.Features.Combat
                     return;                       // 1.0 不动，省一次广播
 
                 var player = __instance?.Owner;
-                if (player == null || !player.IsAlive || player.State == EPlayerState.Hide)
-                    return;                       // 幽灵：MakeSpectatorGhost 置 Hide 并直接设速度，别掺和
+                if (player == null || !player.IsAlive || player.PublicInfo == null
+                    || player.PublicInfo.IsGhost)
+                    return;                       // 幽灵：MakeSpectatorGhost 直接设速度，别掺和
+                // 注意：伪装者也是 State=Hide，但不是幽灵。
+                // 黑方倍率必须先乘进来，再由 ItemDisguise 的伪装乘区压下去；
+                // 旧写法跳过所有 Hide，会让 /cre s 的加速在伪装期把伪装限速顶掉。
                 if (player.Color != EPlayerColor.Black)
                     return;
 
