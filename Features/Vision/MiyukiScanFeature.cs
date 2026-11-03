@@ -340,7 +340,11 @@ namespace HideAndSeek.Features.Vision
                     var p = all[i];
                     if (p?.PublicInfo == null || !EnableForMiyuki.Value)
                         continue;
-                    if (p.CharacterId != MiyukiCharacterId)
+                    // 不能只认 CharacterId == 107：Soi 的 RuleBreaker 可以把别人技能换成
+                    // 美幸扫描，服务端权威判据是「拥有美幸能力」（见 HasMiyukiAbility）。
+                    // 只认角色会让「技能被分配成美幸」的人拿不到这里的 5Hz 重发，
+                    // 地图标记退回 TickHook 的 1Hz ⇒ 一卡一卡。
+                    if (!HasMiyukiAbility(p))
                         continue;
 
                     int pid = p.PublicInfo.PlayerId;
