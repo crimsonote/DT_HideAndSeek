@@ -1,5 +1,4 @@
-﻿using System.Linq;
-using Protocol;
+﻿using Protocol;
 using GamePlayer = Server.Game.Player;
 
 namespace HideAndSeek.Core
@@ -10,29 +9,17 @@ namespace HideAndSeek.Core
     internal static class GameRefs
     {
         /// <summary>
-        /// 是否属于"露娜系"：本人是露娜，或被 RuleBreaker 偷到露娜技能（Catastrophe）的玩家。
-        /// 对应客户端 MyPlayer.HasLunaShield（:14414）里除黑灯判断外的两条。
-        /// </summary>
-        /// <summary>
-        /// 是否属于"露娜系"：本人是露娜，或被 RuleBreaker 偷到露娜技能（Catastrophe）的玩家。
+        /// 是否属于"露娜系"：**只看当前技能**是否为 Catastrophe。
         /// 对应客户端 MyPlayer.HasLunaShield（:14414）里除黑灯判断外的两条。
         ///
-        /// ★ "偷到的人也算露娜系"是**刻意的**，而且两个方向都用到：
-        ///   · 能力判定：他也该有露娜护盾（LunaImmunityFeature 正靠这条）
-        ///   · **胜负判定**：BlackWinFeature 的"非露娜系白方全部淘汰"也靠这条 ——
-        ///     小偷偷到露娜能力后，场上就不再有"普通白方"，黑方胜利条件当场成立。
+        /// ★ 不能先按角色返回 true：露娜的角色 ID 不代表当前仍拥有露娜技能。
+        /// 技能被偷/被换掉后，原角色不该继续有护盾，也不该继续被算作"露娜系"
+        /// （否则最后只剩一个没有 Catastrophe 的露娜时，会误触发黑胜/自爆）。
+        /// 反过来，拿到 Catastrophe 的非露娜角色应该算露娜系。
         /// </summary>
         public static bool IsLunaSide(GamePlayer player)
         {
-            if (player == null)
-                return false;
-
-            var character = Managers.Data?.CharacterDic?.Values
-                .FirstOrDefault(x => x.DataId == player.CharacterId);
-            if (character != null && character.Type == ECharacterType.Luna)
-                return true;
-
-            return player.SkillComponent?.Data?.Type == ESkillType.Catastrophe;
+            return player?.SkillComponent?.Data?.Type == ESkillType.Catastrophe;
         }
 
         /// <summary>

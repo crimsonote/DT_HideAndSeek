@@ -23,7 +23,7 @@ namespace HideAndSeek.Features.Combat
     [HarmonyPatch(typeof(GamePlayer), nameof(GamePlayer.UseWeapon))]
     [PatchFeature(
         section: "LunaImmunity",
-        description: "露娜服务端免疫：普通刀杀对露娜及其能力持有者无效（致命诡计与真实停电仍可破防）。",
+        description: "露娜服务端免疫：普通刀杀对**当前拥有 Catastrophe 技能**的人无效（不按角色，偷到技能者有效、技能被换掉的露娜无效；致命诡计与真实停电仍可破防）。",
         defaultEnabled: true,
         side: FeatureSide.Host)]
     internal static class LunaImmunityFeature

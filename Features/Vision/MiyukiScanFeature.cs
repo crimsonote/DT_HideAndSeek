@@ -154,8 +154,10 @@ namespace HideAndSeek.Features.Vision
         private static ESkillType _miyukiSkill;
 
         /// <summary>
-        /// 是否拥有美幸的扫描被动：本人是美幸，**或**技能被 RuleBreaker 换成了美幸的技能（Soi 偷取）。
-        /// 与 GameRefs.IsLunaSide 同思路 —— 服务端权威判据是技能而非角色，否则偷到能力的人拿不到效果。
+        /// 是否拥有美幸的扫描被动：**只看当前技能**是否为美幸技能。
+        /// 角色 107 只用来解析"美幸技能是哪一个"，不能直接凭角色返回 true。
+        /// 与 GameRefs.IsLunaSide 同思路 —— 技能被偷/换掉的人不该继续保留能力，
+        /// 偷到技能的非美幸角色则应该生效。
         /// </summary>
         internal static bool HasMiyukiAbility(GamePlayer player)
         {
@@ -167,26 +169,6 @@ namespace HideAndSeek.Features.Vision
                 return false;
 
             var dic = Managers.Data?.CharacterDic;
-
-            if (dic != null)
-            {
-                foreach (var kv in dic)
-                {
-                    var cd = kv.Value;
-                    if (cd == null)
-                        continue;
-
-                    // ① 本人是美幸
-                    if (cd.DataId == player.CharacterId)
-                    {
-                        if (cd.Type == ECharacterType.Miyuki)
-                            return true;
-                        break;
-                    }
-                }
-            }
-
-            // ② 技能被换成了美幸的技能（Soi 的 RuleBreaker 复制）
             if (!_skillResolved && dic != null)
             {
                 foreach (var kv in dic)
@@ -201,7 +183,9 @@ namespace HideAndSeek.Features.Vision
                 }
             }
 
-            return _skillResolved && player.SkillComponent?.Data?.Type == _miyukiSkill;
+            return _skillResolved
+                && player.SkillComponent?.Data != null
+                && player.SkillComponent.Data.Type == _miyukiSkill;
         }
         internal static bool IsUnlocking(GamePlayer black)
         {
