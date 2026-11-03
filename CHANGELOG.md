@@ -9,6 +9,7 @@
 - fix(miyuki): 技能被分配成美幸的玩家也纳入 `MoveResendHook` 的 5Hz 重发 —— 原来该钩子只认 `CharacterId == 107`，素伊偷取/分配美幸技能后只能退回 `TickHook` 的 1 Hz，表现为地图标记一卡一卡
 - fix(rule): 露娜系判定改为**只看当前 `Catastrophe` 技能**，不再先按露娜角色 ID 返回 true —— 修「角色是露娜但技能被偷/换掉，最后只剩她时仍算露娜系并误触发黑胜/自爆」；同时美幸能力判定也只看当前技能，角色 107 但技能被换掉时不再扫描
 - change(jeremy): 柜子能力只认当前 `EBuffType.QuantumLeap`，移除 `[Jeremy] CharacterId` 白名单配置项 —— 防止“角色对但能力被换掉/能力在但角色不对”的双向误判；旧 cfg 键不再读取
+- feat(luis): 念力改为使用后立即进入 30 秒正常周转（不再冻结到目标死亡）；30 秒后可重新选目标，重新选择会撤销尚未触发的旧标记/追踪，目标死亡不重置 CD
 - merge(disguise): 完整并入 `feat/item-disguise` —— 伪装限速、丢弃/拾取先解除、尸体安全位置、空壳旁观/视觉空壳等（保留 dev 的 TeamMode、任务图钉、AlwaysMounted 热切换）
 - ui(traditional): 大厅设置页移除「黑找阶段白方空壳旁观」；该实验项只保留在 DT_Tools 配置页 `[TraditionalMode] ShellSpectator`
 - feat(disguise): 伪装限速改为 `RefreshSpeed` Postfix 的额外乘区，与 Slow/Exhausted、黑方 `/cre s` 升级叠乘；修复黑方伪装时速度被重算顶掉
