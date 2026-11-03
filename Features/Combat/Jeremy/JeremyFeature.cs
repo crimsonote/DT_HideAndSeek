@@ -14,15 +14,15 @@ namespace HideAndSeek.Features.Combat
     /// <summary>
     /// 柜子（Jeremy）能力包 —— 三项改动并入同一个配置段，一个总开关 + 三个子开关。
     ///
-    /// ① 处决自爆 <c>[JeremyBurst]</c>：当且仅当「死者是 Jeremy」且「DT 处决建筑是柜子」时，
+    /// ① 处决自爆 <c>[JeremyBurst]</c>：当且仅当「死者拥有柜子能力」且「DT 处决建筑是柜子」时，
     ///    在死亡点引发一次类矿山自爆：爆炸音效 + <c>EBuffType.Stun</c> 晕眩半径内所有人。
     ///    两个判据都取原版自己写下的标记，不自己记状态：
     ///      · 处决建筑 —— <see cref="GamePlayer.DeathCabinet"/>。它由 DT 柜子处决
     ///        <c>ExecuteCabinetTrick</c>（ACS-0.1.17a:178906）写入；池塘 / 神秘处决写的
     ///        是另外两组字段（<c>DeathPondStageId</c> :178962 / <c>DeathOccultStageId</c>），
     ///        所以「DeathCabinet 非空」恰好等价于「这次 DT 走的是柜子」。
-    ///      · 角色 —— <c>PublicInfo.CharacterId == 104</c>（Jeremy；Noel 是黑洞传送
-    ///        <c>UseTeleport</c>，别混）。
+    ///      · 能力 —— <c>EBuffType.QuantumLeap</c>（服务端给 MindControl 持有者挂 3600 秒；
+    ///        Soi 偷到能力也会带着它）。**不认 CharacterId**，角色 ID 只用于显示。
     ///    挂 <c>OnDeadMurder</c> 的 **Prefix**：原版在该方法体会读并**当场清空**
     ///    <c>DeathCabinet</c>（:178375-178378），Postfix 读不到。
     ///    打断分析：DT 柜子处决链路 ExecuteCabinetTrick → StartDeadlyTrickCommon
@@ -32,7 +32,7 @@ namespace HideAndSeek.Features.Combat
     ///    <c>Stun</c> 只是入 BuffList + 客户端播眩晕特效，不重置状态机 —— 原版矿山自爆
     ///    （Mineral.HandleEvent 失败分支 :168094）就是这么用的。
     ///
-    /// ② 出柜冲刺 <c>[JeremyExitBoost]</c>：Jeremy **主动**离开柜子后短时间移速提升。
+    /// ② 出柜冲刺 <c>[JeremyExitBoost]</c>：拥有柜子能力的人**主动**离开柜子后短时间移速提升。
     ///    加速原理与 <c>SodaBoostFeature</c> 同一套（未上浮：那边带申领 / 配额，
     ///    这边只给一次，规模差得远）：速度是客户端本地权威，
     ///    <c>BuffComponent.RefreshSpeed</c> 是唯一来源 ⇒ 在它的 Postfix 里乘倍率。
@@ -40,7 +40,7 @@ namespace HideAndSeek.Features.Combat
     ///    只认「本人按了出柜」，天然排除另外两条也会调 <c>ExitCabinet(player)</c> 的路径 ——
     ///    别人开柜把里面的人踢出来（:164238）与柜子间 <c>WarpPlayer</c>（:164243）。
     ///
-    /// ③ 柜子传送前摇 <c>[JeremyWarp]</c>（新增）：Jeremy 的柜子转移是**被动技能**
+    /// ③ 柜子传送前摇 <c>[JeremyWarp]</c>（新增）：柜子能力持有者的转移是**被动技能**
     ///    <c>ESkillType.MindControl</c>（服务端 :179471 挂 <c>EBuffType.QuantumLeap</c>
     ///    3600 秒常驻；<c>UseSkill</c> :179564 对它绕过 <c>CanUseSkill</c> 与冷却，
     ///    直接调 <c>UseMindControl</c> :179575），链路是：
@@ -66,12 +66,6 @@ namespace HideAndSeek.Features.Combat
     internal static class JeremyFeature
     {
         // ══════════════════ 通用 ══════════════════
-
-        [ConfigField(0,
-            "额外限定角色 ID（0 = 不限制）。能力判据只看 EBuffType.QuantumLeap —— " +
-            "任何拿到柜子能力的角色都生效（含被小偷角色窃取），需要限定回原角色时填 104。",
-            Min = 0f, Max = 999f)]
-        public static ConfigEntry<int> CharacterId;
 
         // ══════════════════ ① 处决自爆 ══════════════════
 
@@ -140,16 +134,13 @@ namespace HideAndSeek.Features.Combat
         /// 服务端 :179471 给持有者挂 <c>EBuffType.QuantumLeap</c>（3600 秒常驻）——
         /// 这个 buff 才是"谁有柜子能力"的唯一标识，小偷角色窃取到能力时同样带着它，
         /// 三项改动（自爆 / 出柜冲刺 / 传送前摇）都应跟着能力走。
-        /// <c>CharacterId</c> 只作额外的白名单限制（0 = 不限制）。
+        /// 只看当前 Buff；不再提供 CharacterId 白名单，避免"角色对但能力被换掉/能力在但角色不对"的双向误判。
         /// </summary>
         private static bool HasCabinetPower(GamePlayer p)
         {
-            if (p?.PublicInfo == null)
-                return false;
-            if (p.BuffComponent == null || !p.BuffComponent.HasBuff(EBuffType.QuantumLeap))
-                return false;
-            int want = CharacterId?.Value ?? 0;
-            return want <= 0 || p.PublicInfo.CharacterId == want;
+            return p?.PublicInfo != null
+                && p.BuffComponent != null
+                && p.BuffComponent.HasBuff(EBuffType.QuantumLeap);
         }
 
         // ══════════════════ ① 处决自爆 ══════════════════

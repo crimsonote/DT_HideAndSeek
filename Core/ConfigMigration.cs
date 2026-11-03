@@ -102,27 +102,17 @@ namespace HideAndSeek.Core
                 MoveKey(config, log, "JeremyBurst", "Enabled", JeremyFeature.BurstEnabled);
                 MoveKey(config, log, "JeremyExitBoost", "Enabled", JeremyFeature.ExitBoostEnabled);
 
-                // 各自参数原值搬家。CharacterId 两段都有，先到先得
-                // （MoveKey 幂等：目标已非默认值就跳过）。
-                MoveKey(config, log, "JeremyBurst", "CharacterId", JeremyFeature.CharacterId);
+                // 各自参数原值搬家（MoveKey 幂等：目标已非默认值就跳过）。
+                // CharacterId 白名单已移除，不再搬；旧键留在 cfg 里也不会被读取。
                 MoveKey(config, log, "JeremyBurst", "StunMs", JeremyFeature.StunMs);
                 MoveKey(config, log, "JeremyBurst", "Radius", JeremyFeature.Radius);
                 MoveKey(config, log, "JeremyBurst", "PlaySfx", JeremyFeature.PlaySfx);
-                MoveKey(config, log, "JeremyExitBoost", "CharacterId", JeremyFeature.CharacterId);
                 MoveKey(config, log, "JeremyExitBoost", "Seconds", JeremyFeature.Seconds);
                 MoveKey(config, log, "JeremyExitBoost", "SpeedMul", JeremyFeature.SpeedMul);
             }
 
-            // v17 → v18
-            if (from < 18)
-            {
-                // [Jeremy] 的判断口径从「角色」改成「能力」：柜子的传送是被动技能
-                // MindControl，服务端给持有者挂 QuantumLeap（3600 秒常驻）——
-                // 那才是"谁有柜子能力"的唯一标识，被小偷角色窃取到能力时同样带着它。
-                // CharacterId 因此从"必填的角色"降级为"额外白名单"，默认 104 → 0。
-                // 仍是旧默认值 104 的用户才会被推进 0（故意限定角色的不动）。
-                MigrateInt(config, log, "Jeremy", "CharacterId", 104, 0);
-            }
+            // v17 → v18：保留版本号占位，避免旧配置的迁移序号跳变。
+            // [Jeremy] 能力判据现在是 QuantumLeap buff；CharacterId 白名单已移除，旧键不再读取。
 
             // v18 → v19
             if (from < 19)
