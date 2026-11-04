@@ -41,22 +41,38 @@ namespace HideAndSeek.Features.Vision
     /// 三条约束（需求明确）：
     ///   1. **不发给黑方自己** —— 用 `SendWorldSFX(Player, …)` 定向，而不是广播
     ///   2. **听不到的人不发** —— 超出提醒范围就完全不管（包里的 `MaxDistance` 与它同值）
-    ///   3. **站着不动也要响** —— 节拍挂在 1 Hz 的 `SurvivalTick` 上，不依赖任何人的移动
+    ///   3. **站着不动也要响** —— 节拍由**服务端每帧扫描**驱动，不依赖任何人的移动
     ///
-    /// "没有声音就没有提醒"（明确不发心跳的两种情形）：
-    ///   · 主拍音效留空或写 `none` ⇒ 整段不发（回声/背景音一起跳过，也不记账）
-    ///   · 解析出的提醒范围 ≤ 0（例如上限被设成 0）⇒ 整段不发
+    /// ★ 触发时机（2026-11 修改）：
+    ///   旧实现把整段逻辑挂在 1 Hz 的 `GameRoom.SurvivalTick` 上。白方走进范围的时刻与
+    ///   下一次 tick 之间最多差约 1 秒；外圈"每 2 tick 一拍"时最多要等到约 2 秒 ——
+    ///   表现就是"已经贴到黑方身边了，却要过一会儿才响第一声"。
     ///
-    /// 节拍怎么表达"缓急"：`SurvivalTick` 只有 1 Hz，所以用"每个 tick 发几拍"来做：
-    ///   外围（远）：每 2 个 tick 发 1 拍 ⇒ 0.5 Hz
-    ///   内圈（中）：每个 tick 发 1 拍    ⇒ 1 Hz
-    ///   贴近（近）：每个 tick 发 2 拍    ⇒ 2 Hz（第二拍用 PushAfter 排到 500ms 后）
+    ///   现在改为挂 `JobSerializer.PumpTimers`：
+    ///     `DummyClient.HostRuntime.Update` 每帧调用 `GameRoom.Instance.PumpTimers()`，
+    ///     而 `PumpTimers` 只把到期的计时任务推进 `Flush`，不改变游戏状态。
+    ///   本功能在它的 Postfix 里做一次轻量扫描（**50ms 节流**），用
+    ///   `Time.realtimeSinceStartup` 给每个白方单独排下一拍：
+    ///     · 白方**第一次进入**提醒范围 → 当次扫描立即发主拍；
+    ///     · 之后按距离档位继续：外围 0.5 Hz / 内圈 1 Hz / 贴近 2 Hz；
+    ///     · 离开可听范围连续超过 0.25 秒才清除该白方的状态，下次进入仍立即响。
+    ///   这样"进圈即响"不再受 1 Hz tick 的相位影响，最坏延迟只有约 50ms
+    ///   （再加上一帧的时间）。
+    ///
+    ///   ⚠ 不能继续用 `SurvivalTick` 做节拍：它每秒才执行一次，本身就是延迟来源；
+    ///   也不能用 `TimeManager.SurviveTime` 做节拍时钟 —— 它是 **int、每秒 +1**，
+    ///   而且每局被 `ResetSurvival()` 设回 420（见 `docs/事实索引.md`）。
+    ///
+    /// 节拍怎么表达"缓急"（按最近黑方的距离分档，与旧实现同一组阈值）：
+    ///   外围（远）：2 秒一拍 ⇒ 0.5 Hz
+    ///   内圈（中）：1 秒一拍 ⇒ 1 Hz
+    ///   贴近（近）：0.5 秒一拍 ⇒ 2 Hz
     ///
     /// 客户端那一侧（`Managers.Sound.PlayWorld` :36459）还会据距离决定 `spatialBlend`
     /// （≤448 时变 2D ⇒ 方位感消失；>448 时 3D ⇒ 能听出左右）。
     /// </summary>
     [PatchFeature("ProximityAlert",
-        "黑方接近时给白方播放心跳式预警（主拍+回声，节奏随距离变快；只发给音效实际覆盖得到的白方，黑方自己不受影响）。",
+        "黑方接近时给白方播放心跳式预警（进圈当帧立即响，之后节奏随距离变快；只发给音效实际覆盖得到的白方，黑方自己不受影响）。",
         defaultEnabled: true, side: FeatureSide.Host)]
     internal static class ProximityAlertFeature
     {
@@ -83,6 +99,25 @@ namespace HideAndSeek.Features.Vision
         ///   本默认值**不跟着变**（需求要的就是"固定值"）—— 需要时请直接改 MaxRange。
         /// </summary>
         private const float BlackVisionLevel2Range = 1800f;
+
+        /// <summary>
+        /// 高频扫描间隔（秒）。20 Hz：最坏 50ms 发现"刚刚进圈"，对心跳来说已经是"立即"。
+        /// 再高没有意义 —— 服务端收到的移动位置本身也有网络间隔，而且徒增每帧开销。
+        /// </summary>
+        private const float ScanIntervalSeconds = 0.05f;
+
+        /// <summary>
+        /// 离开可听范围后的**时间回差**（秒）。
+        ///
+        /// 为什么不用"退出半径"：如果按距离做回差，退出半径必须比进入半径**更大**
+        /// （例如 105%），否则白方在 95%~100% 之间会反复"出圈→进圈"并反复触发立即拍；
+        /// 但退出半径一旦大于 `alertRange`，又会在 (alertRange, 105%] 这段**听不到声音**的
+        /// 区域里继续发包，违反"听不到的人不发"。
+        ///
+        /// 所以这里保留"只在 `alertRange` 内发拍"的硬判据，另用 0.25 秒的离圈宽限做去抖：
+        /// 离开后 0.25 秒内回来，不算重新进圈；超过 0.25 秒才清状态，下次进圈立即响。
+        /// </summary>
+        private const float ExitGraceSeconds = 0.25f;
 
         [ConfigField(true, "启用接近预警。")]
         public static ConfigEntry<bool> AlertEnabled;
@@ -119,39 +154,77 @@ namespace HideAndSeek.Features.Vision
         [ConfigField(4, "背景音每隔几拍放一次（0 = 关闭背景）。", Min = 0f, Max = 16f)]
         public static ConfigEntry<int> BgEveryBeats;
 
-        /// <summary>每个 tick（1 秒）的序号，用来做"每 2 tick 一拍"的低频档。</summary>
-        private static int _tick;
+        /// <summary>
+        /// 每个白方的心跳状态。key = `PublicInfo.PlayerId`。
+        /// `NextBeatAt` = 下一拍时刻；`OutsideSince` = 开始离开可听范围的时刻
+        /// （-1 表示当前在范围内）。时刻都用 `Time.realtimeSinceStartup`（单调浮点秒）。
+        /// </summary>
+        private sealed class BeatState
+        {
+            public float NextBeatAt;
+            public float OutsideSince = -1f;
+        }
+
+        private static readonly Dictionary<int, BeatState> States = new Dictionary<int, BeatState>();
+
+        /// <summary>上一轮扫描复用的黑方位置列表，避免每个扫描周期都 new 一个 List。</summary>
+        private static readonly List<PosInfo> Blacks = new List<PosInfo>(4);
+
+        /// <summary>上次扫描时刻（`Time.realtimeSinceStartup`），用于 50ms 节流。</summary>
+        private static float _lastScanAt = float.NegativeInfinity;
 
         /// <summary>累计发过多少拍，用来决定背景音什么时候垫一次。</summary>
         private static int _beats;
 
-        /// <summary>上一 tick 实际用的提醒范围，仅用于"范围变了就写一条日志"（配置热改时才有变化）。</summary>
+        /// <summary>上次扫描实际用的提醒范围，仅用于"范围变了就写一条日志"（配置热改时才有变化）。</summary>
         private static float _lastRange = float.NaN;
 
-        /// <summary>上一次写过的说明，用来给每 tick 都会算出来的日志去重（同一条只写一次）。</summary>
+        /// <summary>上一次写过的说明，用来给每次扫描都会算出来的日志去重（同一条只写一次）。</summary>
         private static string _lastNote;
 
-        [HarmonyPatch(typeof(GameRoom), "SurvivalTick")]
-        internal static class TickHook
+        /// <summary>
+        /// 每帧驱动：`DummyClient.HostRuntime.Update` → `GameRoom.Instance.PumpTimers()`。
+        /// 只在房主侧执行；本钩子只做只读扫描 + 发包，不改变任何游戏状态。
+        /// </summary>
+        [HarmonyPatch(typeof(Server.Game.JobSerializer), "PumpTimers")]
+        internal static class FastTickHook
         {
             [HarmonyPostfix]
-            private static void Postfix(GameRoom __instance)
+            private static void Postfix(Server.Game.JobSerializer __instance)
             {
-                if (ModeRuntime.Bypass || __instance?.Players == null)
+                if (ModeRuntime.Bypass)
+                {
+                    ResetStates();
                     return;
+                }
                 if (AlertEnabled == null || !AlertEnabled.Value)
+                {
+                    ResetStates();
                     return;
-                if (__instance.State != EGameState.Survive)
+                }
+
+                var room = __instance as GameRoom;
+                if (room == null || room.State != EGameState.Survive || room.Players == null)
+                {
+                    ResetStates();
                     return;
+                }
+
+                // 50ms 节流：每帧都算没必要，但又要远快于旧的 1 Hz。
+                float now = UnityEngine.Time.realtimeSinceStartup;
+                if (now - _lastScanAt < ScanIntervalSeconds)
+                    return;
+                _lastScanAt = now;
 
                 // ① 不会播放声音 ⇒ 不产生提醒（旧版在这里仍会继续走判据、发回声/背景音、记账）
                 if (IsSilent(SignalSfx?.Value))
                 {
                     Note("主拍音效为空或 none ⇒ 不会播放声音，不产生提醒。");
+                    ResetStates();
                     return;
                 }
 
-                // 基准范围 = 黑方地图视野（热更新：每 tick 现读）
+                // 基准范围 = 黑方地图视野（热更新：每次扫描现读）
                 float sight = AoiCullingFeature.ExitRange?.Value ?? 900f;
                 if (!(sight > 0f))
                 {
@@ -177,6 +250,7 @@ namespace HideAndSeek.Features.Vision
                 if (!(alertRange > 0f))
                 {
                     Note("提醒范围上限为 0 ⇒ 范围为 0，不产生提醒。");
+                    ResetStates();
                     return;
                 }
                 if (cap > 0f && cap < sfxRange)
@@ -192,45 +266,57 @@ namespace HideAndSeek.Features.Vision
                         + $"上限 {(cap < 0f ? "不限" : cap.ToString("F0"))}，黑方视野 {sight:F0}）。");
                 }
 
-                _tick++;
+                float enter2 = alertRange * alertRange;
 
-                float alert2 = alertRange * alertRange;
-
-                // 先收集黑方位置（可能有多个黑方）
-                List<PosInfo> blacks = null;
-                for (int i = 0; i < __instance.Players.Count; i++)
+                // 先收集黑方位置（可能有多个黑方）。站着不动也要响，所以每帧扫描，不依赖移动事件。
+                Blacks.Clear();
+                for (int i = 0; i < room.Players.Count; i++)
                 {
-                    var b = __instance.Players[i];
+                    var b = room.Players[i];
                     if (b?.PublicInfo == null || !b.IsAlive)
                         continue;
                     if (b.Color != EPlayerColor.Black && b.Color != EPlayerColor.Dark)
                         continue;
-                    (blacks ?? (blacks = new List<PosInfo>())).Add(b.PublicInfo.Pos);
+                    var bp = b.PublicInfo.Pos;
+                    if (bp != null)
+                        Blacks.Add(bp);
                 }
-                if (blacks == null)
-                    return;                                  // 场上没黑方 ⇒ 不需要预警
-
-                for (int i = 0; i < __instance.Players.Count; i++)
+                if (Blacks.Count == 0)
                 {
-                    var p = __instance.Players[i];
-                    if (p?.PublicInfo == null || p.Session == null || !p.IsAlive)
+                    // 场上没黑方 ⇒ 不需要预警；清掉状态，下一局/下一个黑方出现时重新"进圈即响"。
+                    ResetStates();
+                    return;
+                }
+
+                for (int i = 0; i < room.Players.Count; i++)
+                {
+                    var p = room.Players[i];
+                    if (p?.PublicInfo == null)
                         continue;
-                    // 约束 1：**不发给黑方自己**（只给白方）
-                    if (p.Color != EPlayerColor.White)
+
+                    int pid = p.PublicInfo.PlayerId;
+
+                    // 约束 1：**不发给黑方自己**（只给白方）。非白/死亡/离线的状态一并清掉，
+                    // 这样复活或重新入场时会重新走"第一次进圈立即响"。
+                    if (p.Session == null || !p.IsAlive || p.Color != EPlayerColor.White)
+                    {
+                        States.Remove(pid);
                         continue;
+                    }
 
                     var pp = p.PublicInfo.Pos;
                     if (pp == null)
+                    {
+                        States.Remove(pid);
                         continue;
+                    }
 
                     // 找最近的黑方
                     float best = float.MaxValue;
                     PosInfo bestPos = null;
-                    for (int k = 0; k < blacks.Count; k++)
+                    for (int k = 0; k < Blacks.Count; k++)
                     {
-                        var bp = blacks[k];
-                        if (bp == null)
-                            continue;
+                        var bp = Blacks[k];
                         float dx = bp.X - pp.X, dy = bp.Y - pp.Y;
                         float d2 = dx * dx + dy * dy;
                         if (d2 < best)
@@ -239,38 +325,92 @@ namespace HideAndSeek.Features.Vision
                             bestPos = bp;
                         }
                     }
+                    if (bestPos == null)
+                    {
+                        States.Remove(pid);
+                        continue;
+                    }
+
+                    States.TryGetValue(pid, out BeatState st);
 
                     // 约束 2：**音效听不到的地方不发** —— 判据就是这个音效的可听范围
-                    //（不是"我们打算把包发给谁"：定向发送时两者本来可以不一致）
-                    if (bestPos == null || best > alert2)
+                    //（不是"我们打算把包发给谁"：定向发送时两者本来可以不一致）。
+                    // 超出后先保留状态一小段时间做去抖，但这段时间内**不发拍**，
+                    // 因此不会在听不到的 95%~105% 带里发包。
+                    if (best > enter2)
+                    {
+                        if (st == null)
+                            continue;
+                        if (st.OutsideSince < 0f)
+                            st.OutsideSince = now;
+                        if (now - st.OutsideSince >= ExitGraceSeconds)
+                            States.Remove(pid);
                         continue;
+                    }
 
                     float dist = (float)global::System.Math.Sqrt(best);
+                    float interval = IntervalFor(dist, sight);
 
-                    // 分三档决定"这个 tick 发几拍"
-                    int beatsThisTick;
-                    if (dist > sight)
-                        beatsThisTick = (_tick % 2 == 0) ? 1 : 0;   // 外围：每 2 tick 一拍（0.5Hz）
-                    else if (dist > sight * 0.4f)
-                        beatsThisTick = 1;                          // 内圈：每 tick 一拍（1Hz）
-                    else
-                        beatsThisTick = 2;                          // 贴近：每 tick 两拍（2Hz）
-
-                    for (int b = 0; b < beatsThisTick; b++)
+                    // ★ 核心：第一次进入范围的那次扫描立即发拍，不再等下一个 1 Hz tick。
+                    if (st == null)
                     {
-                        if (b == 0)
-                            Beat(__instance, p, bestPos, alertRange);
-                        else
+                        States[pid] = new BeatState
                         {
-                            // 第二拍排到 500ms 后 —— 1 Hz 的 tick 靠这个做出"2 Hz"
-                            var who = p;
-                            var at = bestPos;
-                            float d = alertRange;
-                            __instance.PushAfter(500, delegate { Beat(__instance, who, at, d); });
-                        }
+                            NextBeatAt = now + interval,
+                            OutsideSince = -1f,
+                        };
+                        Beat(room, p, bestPos, alertRange);
+                        continue;
+                    }
+
+                    st.OutsideSince = -1f;
+
+                    if (now >= st.NextBeatAt)
+                    {
+                        Beat(room, p, bestPos, alertRange);
+                        st.NextBeatAt = now + interval;
+                    }
+                    else
+                    {
+                        // 距离档位变近时，把下一拍提前到"最多一个新间隔之后"；
+                        // 不额外补拍，避免在档位边界上多响一下。
+                        float earlier = now + interval;
+                        if (earlier < st.NextBeatAt)
+                            st.NextBeatAt = earlier;
                     }
                 }
             }
+        }
+
+        /// <summary>
+        /// 距离 → 下一拍间隔（秒）。阈值与旧实现一致：外圈 2s / 内圈 1s / 贴近 0.5s。
+        /// 注意这里用的是**黑方地图视野** `sight` 分档，不是提醒范围 `alertRange`。
+        /// </summary>
+        private static float IntervalFor(float dist, float sight)
+        {
+            if (dist > sight)
+                return 2f;                 // 外围：0.5 Hz
+            if (dist > sight * 0.4f)
+                return 1f;                 // 内圈：1 Hz
+            return 0.5f;                   // 贴近：2 Hz
+        }
+
+        /// <summary>清掉所有白方的心跳状态；不重置 `_beats`（背景音节拍继续累计）。</summary>
+        private static void ResetStates()
+        {
+            if (States.Count > 0)
+                States.Clear();
+        }
+
+        /// <summary>整局重置：状态、累计拍数、日志去重、扫描节流全部清空。</summary>
+        private static void ResetAll()
+        {
+            States.Clear();
+            Blacks.Clear();
+            _beats = 0;
+            _lastScanAt = float.NegativeInfinity;
+            _lastRange = float.NaN;
+            _lastNote = null;
         }
 
         /// <summary>名字为空或 `none` = 这一发不会播放声音（`SendOne` 里用的是同一个判据）。</summary>
@@ -278,7 +418,7 @@ namespace HideAndSeek.Features.Vision
             => string.IsNullOrEmpty(sfxName)
                || sfxName.Equals("none", global::System.StringComparison.OrdinalIgnoreCase);
 
-        /// <summary>关键节点日志：同一条只写一次（本方法在每 tick 的路径上，不能无条件写）。</summary>
+        /// <summary>关键节点日志：同一条只写一次（本方法在每帧路径上，不能无条件写）。</summary>
         private static void Note(string message)
         {
             if (message == _lastNote)
@@ -349,10 +489,7 @@ namespace HideAndSeek.Features.Vision
             [HarmonyPostfix]
             private static void Postfix()
             {
-                _tick = 0;
-                _beats = 0;
-                _lastRange = float.NaN;
-                _lastNote = null;
+                ResetAll();
             }
         }
 
@@ -362,10 +499,7 @@ namespace HideAndSeek.Features.Vision
             [HarmonyPostfix]
             private static void Postfix()
             {
-                _tick = 0;
-                _beats = 0;
-                _lastRange = float.NaN;
-                _lastNote = null;
+                ResetAll();
             }
         }
     }
