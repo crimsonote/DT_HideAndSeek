@@ -6,6 +6,9 @@
 
 ## 未发布
 
+- feat(command): 发信机常规频道也可以使用黑方命令，`/help` 同时列出黑方命令 —— 0.2.0 删掉了发信机会话的秘密频道（`Handle_C_CHATDEVICE_MESSAGE` 变成空方法、无线电门禁又要求 `KnownBlackIds` 非空），黑方原本没有任何命令输入口；现在「来源是 DeviceChat 且发送者是黑方」时额外放行 `ch=secret` 命令，回执仍回发信机且只发本人
+- feat(broadcast): 有人阵亡时向除黑方外的所有人播一条原版「黑击杀了一名白。」横幅（窄横幅 + 刀音，`[Broadcast].KillBanner` 可关；黑方自己阵亡时不播）——原版这条只发给黑幕，本模式没有黑幕所以从来没人看到
+
 - fix(miyuki): 技能被分配成美幸的玩家也纳入 `MoveResendHook` 的 5Hz 重发 —— 原来该钩子只认 `CharacterId == 107`，素伊偷取/分配美幸技能后只能退回 `TickHook` 的 1 Hz，表现为地图标记一卡一卡
 - fix(rule): 露娜系判定改为**只看当前 `Catastrophe` 技能**，不再先按露娜角色 ID 返回 true —— 修「角色是露娜但技能被偷/换掉，最后只剩她时仍算露娜系并误触发黑胜/自爆」；同时美幸能力判定也只看当前技能，角色 107 但技能被换掉时不再扫描
 - change(jeremy): 柜子能力只认当前 `EBuffType.QuantumLeap`，移除 `[Jeremy] CharacterId` 白名单配置项 —— 防止“角色对但能力被换掉/能力在但角色不对”的双向误判；旧 cfg 键不再读取

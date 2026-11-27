@@ -461,6 +461,9 @@ namespace HideAndSeek.Features.Rule
         /// <summary>
         /// 两条频道共用一个钩子：按 EChatType 分流。
         /// 密聊 → 只认 ch=secret/both 的命令；公开/设备聊天 → 只认 ch=pub/both。
+        /// 例外：0.2.0 起**发信机常规频道**（DeviceChat）对黑方额外放行 ch=secret 的命令 ——
+        /// 原版把发信机的「秘密频道」整个删掉了，黑方否则没有任何命令输入口（详见下方
+        /// blackCommands 的注释）。白方不享受这条例外。
         /// </summary>
         [HarmonyPatch(typeof(HostPacketHandler), "Handle_C_CHAT_MESSAGE")]
         internal static class ChatMessageHook
@@ -485,6 +488,10 @@ namespace HideAndSeek.Features.Rule
                     if (msg == null)
                         return true;
 
+                    // 发信机常规频道（DeviceChat）与普通聊天共用「公开频道」口径，但要单独记下来：
+                    // 0.2.0 删掉了发信机的秘密频道，黑方已经没有别的输入口，见下方 blackCommands。
+                    bool fromDevice = false;
+
                     CommandChannel channel;
                     if (msg.Type == EChatType.SecretChat)
                     {
@@ -497,6 +504,7 @@ namespace HideAndSeek.Features.Rule
                         if (AllowPublicChat == null || !AllowPublicChat.Value)
                             return true;
                         channel = CommandChannel.Public;
+                        fromDevice = msg.Type == EChatType.DeviceChat;
                     }
                     else
                     {
@@ -530,12 +538,27 @@ namespace HideAndSeek.Features.Rule
                         return true;
                     }
 
+                    // 发信机常规频道（DeviceChat）对黑方额外放行「密聊频道」的命令。
+                    //
+                    // 为什么需要：0.2.0 把 EChatType.SecretChat 改成了黑↔黑幕无线电，客户端
+                    // UI_MastermindRadio 的门禁要求 (Black‖Dark) && KnownBlackIds.Count > 0，
+                    // 而 NoMasterMindFeature 让 MasterMind 为 null ⇒ 原版永不发 S_NOTIFY_BLACK
+                    // ⇒ 连黑方自己也进不了无线电 ⇒ 密聊命令没有任何输入口
+                    // （0.2.0:112978 / 0.2.0:228542-228562）。
+                    // 发信机弹窗仍在（UI_ChatDevicePopup），且它走的是 C_CHAT_MESSAGE{DeviceChat}，
+                    // 所以让黑方在那里敲 /brk 等价于原来的密聊命令。
+                    //
+                    // 只对 Black 放行：白方 blackCommands 恒 false，解析不到黑方命令；
+                    // 即便解析到，SideAllows 的 CommandSide.Black 还会再挡一层。
+                    bool blackCommands = channel == CommandChannel.Secret
+                                         || (fromDevice && player.Color == EPlayerColor.Black);
+
                     var room = GameRoom.Instance;
                     if (room == null)
                         return true;
 
                     int deviceId = msg.DeviceId;
-                    room.Push(delegate { Handle(room, player, name, arg, deviceId, channel); });
+                    room.Push(delegate { Handle(room, player, name, arg, deviceId, channel, blackCommands); });
                     return false;                        // 吞掉命令，不当聊天广播
                 }
                 catch (global::System.Exception ex)
@@ -598,23 +621,29 @@ namespace HideAndSeek.Features.Rule
                 : "";
 
             Plugin.Log.LogInfo($"[HS] Debug：以玩家 #{player.PublicInfo?.PlayerId} 身份执行 /{name} {arg}");
-            Handle(room, player, name, arg, 0, CommandChannel.Secret);
+            Handle(room, player, name, arg, 0, CommandChannel.Secret, true);
         }
 
         // ══ 解析与分发 ════════════════════════════════════════════════
 
+        /// <param name="allowBlack">
+        /// 是否额外接受「密聊频道」的命令。密聊来源恒为 true；发信机常规频道只有黑方为 true
+        /// （见 ChatMessageHook 里的 blackCommands）。它只放宽"能不能解析到黑方命令"，
+        /// 不改回执频道 —— 回执仍按 <paramref name="channel"/> 回到命令来的那条通道。
+        /// </param>
         private static void Handle(GameRoom room, GamePlayer player, string name,
-                                   string arg, int deviceId, CommandChannel channel)
+                                   string arg, int deviceId, CommandChannel channel, bool allowBlack)
         {
-            var def = Resolve(name, channel, player);
+            var def = Resolve(name, channel, player, allowBlack);
 
             if (def == null)
             {
                 // 公开频道对未知命令保持静默 —— 那是"打了个 / 开头的普通聊天"，
-                // 回复等于给所有人一个探测命令表的手段。密聊则给出提示，方便黑方自己纠错。
-                if (channel == CommandChannel.Secret)
+                // 回复等于给所有人一个探测命令表的手段。密聊则给出提示，方便黑方自己纠错；
+                // 黑方在发信机上敲错同样算"他自己在纠错"，也回提示。
+                if (channel == CommandChannel.Secret || allowBlack)
                     Reply(player, deviceId, channel,
-                        T("UnknownCommand", "name", name) + "\n" + BuildHelp(player, channel));
+                        T("UnknownCommand", "name", name) + "\n" + BuildHelp(player, channel, allowBlack));
                 return;
             }
 
@@ -626,7 +655,7 @@ namespace HideAndSeek.Features.Rule
             //   ② `Action = "Help,Lock"` 这种多动作写法会被整体当成 help，**后面的动作被吞掉**。
             // 现在统一走 Execute：help 由 RunAction 的 "help" 分支处理，
             // 它自己的 AllowOutsideSurvive = true 会正确地放行阶段闸门。
-            Execute(room, player, deviceId, channel, def, arg);
+            Execute(room, player, deviceId, channel, def, arg, allowBlack);
         }
 
         /// <summary>
@@ -634,7 +663,8 @@ namespace HideAndSeek.Features.Rule
         /// 注册表优先于内置命令 —— 用户可以在注册表里覆盖任何内置命令的参数。
         /// 分层不匹配（白方用黑方命令等）一律返回 null，由调用方静默吞掉：不响应也不回执。
         /// </summary>
-        private static CommandDef Resolve(string name, CommandChannel channel, GamePlayer player)
+        private static CommandDef Resolve(string name, CommandChannel channel, GamePlayer player,
+                                          bool allowBlack)
         {
             // 先用内置别名把长名归一成主名，再查注册表 —— 否则会出现这种不对称：
             // 注册表写 `brk = ... ; uses=2` 时，`/brk` 命中注册表，而 `/break` 在注册表里
@@ -642,10 +672,10 @@ namespace HideAndSeek.Features.Rule
             // 而且 uses= 被绕过。旧实现是在查表**之前**做 Normalize(name)，这里保持一致。
             string canonical = CanonicalName(name);
 
-            var def = FindIn(GetCommands(), name, channel, player)
-                   ?? FindIn(GetCommands(), canonical, channel, player)
-                   ?? FindIn(Builtins(), name, channel, player)
-                   ?? FindIn(Builtins(), canonical, channel, player);
+            var def = FindIn(GetCommands(), name, channel, player, allowBlack)
+                   ?? FindIn(GetCommands(), canonical, channel, player, allowBlack)
+                   ?? FindIn(Builtins(), name, channel, player, allowBlack)
+                   ?? FindIn(Builtins(), canonical, channel, player, allowBlack);
 
             if (def == null)
                 return null;
@@ -672,13 +702,17 @@ namespace HideAndSeek.Features.Rule
         }
 
         private static CommandDef FindIn(List<CommandDef> defs, string name,
-                                         CommandChannel channel, GamePlayer player)
+                                         CommandChannel channel, GamePlayer player, bool allowBlack)
         {
             foreach (var def in defs)
             {
                 if (!SameCommand(def, name))
                     continue;
-                if (def.Channel != channel && def.Channel != CommandChannel.Both)
+                // allowBlack：黑方在发信机常规频道上，密聊命令与公开命令都在可用集合里。
+                bool channelOk = def.Channel == channel
+                                 || def.Channel == CommandChannel.Both
+                                 || (allowBlack && def.Channel == CommandChannel.Secret);
+                if (!channelOk)
                     continue;
                 if (!SideAllows(def.Side, player))
                     continue;
@@ -720,6 +754,19 @@ namespace HideAndSeek.Features.Rule
 
             // a == b 且确实发生过归一（否则就是两个不相干的自定义名，交给上面的字面量比较）
             return a == b && (a != def.Name || b != name);
+        }
+
+        /// <summary>
+        /// 命令定义是否落在当前这次调用的频道集合里。
+        /// 正常情况是「定义频道 == 来源频道（或 Both）」；<paramref name="allowBlack"/> 为 true
+        /// 时把「密聊频道」也算进来（黑方在发信机常规频道上两种命令都能用）。
+        /// 与 <see cref="FindIn"/> 用同一条判据 —— 两处若不一致，会出现"能用但 help 里没有"。
+        /// </summary>
+        private static bool ChannelFits(CommandChannel defChannel, CommandChannel channel, bool allowBlack)
+        {
+            return defChannel == channel
+                   || defChannel == CommandChannel.Both
+                   || (allowBlack && defChannel == CommandChannel.Secret);
         }
 
         private static bool SideAllows(CommandSide side, GamePlayer player)
@@ -768,7 +815,8 @@ namespace HideAndSeek.Features.Rule
 
         /// <summary>依次校验阶段 / 次数 / 冷却 / 条件，任一不过即拒绝并回执原因。</summary>
         private static void Execute(GameRoom room, GamePlayer player, int deviceId,
-                                    CommandChannel channel, CommandDef def, string arg)
+                                    CommandChannel channel, CommandDef def, string arg,
+                                    bool allowBlack)
         {
             try
             {
@@ -867,7 +915,7 @@ namespace HideAndSeek.Features.Rule
                         continue;
 
                     if (!RunAction(room, player, deviceId, channel, def, a, arg, ref special,
-                                   key, prevLast, hadLast))
+                                   key, prevLast, hadLast, allowBlack))
                         return;                      // 没做成 → 不计次数、不写冷却
                 }
 
@@ -900,13 +948,13 @@ namespace HideAndSeek.Features.Rule
         private static bool RunAction(GameRoom room, GamePlayer player, int deviceId,
                                       CommandChannel channel, CommandDef def, string a, string arg,
                                       ref bool special,
-                                      string key, float prevLast, bool hadLast)
+                                      string key, float prevLast, bool hadLast, bool allowBlack)
         {
             switch (a.ToLowerInvariant())
             {
                 case "help":
                     special = true;
-                    Reply(player, deviceId, channel, BuildHelp(player, channel));
+                    Reply(player, deviceId, channel, BuildHelp(player, channel, allowBlack));
                     return true;
 
                 case "givefish":
@@ -1547,25 +1595,27 @@ namespace HideAndSeek.Features.Rule
         /// 生成该玩家此刻能用的命令帮助，按分层分组。
         /// 白方只看到公共 + 白方，黑方只看到公共 + 黑方；其它颜色（黑幕）只看到公共 ——
         /// 帮助本身不该成为探测对方命令表的手段。
+        /// <paramref name="allowBlack"/> 为 true（黑方在发信机常规频道上）时，
+        /// 黑方组里会并入「密聊频道」的命令 —— 那是他现在真的能用到的命令。
         /// </summary>
-        private static string BuildHelp(GamePlayer player, CommandChannel channel)
+        private static string BuildHelp(GamePlayer player, CommandChannel channel, bool allowBlack)
         {
             bool white = player.Color == EPlayerColor.White;
             bool black = player.Color == EPlayerColor.Black;
 
             var sb = new global::System.Text.StringBuilder(T("HelpTitle"));
-            AppendGroup(sb, T("GroupAny"), CommandSide.Any, channel);
+            AppendGroup(sb, T("GroupAny"), CommandSide.Any, channel, allowBlack);
 
             if (white)
-                AppendGroup(sb, T("GroupWhite"), CommandSide.White, channel);
+                AppendGroup(sb, T("GroupWhite"), CommandSide.White, channel, allowBlack);
             else if (black)
-                AppendGroup(sb, T("GroupBlack"), CommandSide.Black, channel);
+                AppendGroup(sb, T("GroupBlack"), CommandSide.Black, channel, allowBlack);
 
             return sb.ToString();
         }
 
         private static void AppendGroup(global::System.Text.StringBuilder sb, string title,
-                                        CommandSide side, CommandChannel channel)
+                                        CommandSide side, CommandChannel channel, bool allowBlack)
         {
             var list = new List<CommandDef>();
 
@@ -1574,7 +1624,7 @@ namespace HideAndSeek.Features.Rule
             {
                 if (def.Side != side)
                     continue;
-                if (def.Channel != channel && def.Channel != CommandChannel.Both)
+                if (!ChannelFits(def.Channel, channel, allowBlack))
                     continue;
                 list.Add(def);
             }
@@ -1583,7 +1633,7 @@ namespace HideAndSeek.Features.Rule
             {
                 if (def.Side != side)
                     continue;
-                if (def.Channel != channel && def.Channel != CommandChannel.Both)
+                if (!ChannelFits(def.Channel, channel, allowBlack))
                     continue;
                 if (def.IsAvailable != null && !def.IsAvailable())
                     continue;

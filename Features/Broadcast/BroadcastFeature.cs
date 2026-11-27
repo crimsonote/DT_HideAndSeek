@@ -15,10 +15,13 @@ namespace HideAndSeek.Features.Broadcast
     /// <summary>
     /// 播报：进房规则介绍、开局身份提示、死亡通告、拿刀通告。文本全部可在 .cfg 里改。
     ///
-    /// 通道：房主自造 S_CHAT_MESSAGE{Type = SecretChat}。游戏里没有能承载任意文字的系统公告
-    /// （S_SYSTEM_MESSAGE 只有 Type + Value(int)），而密聊是唯一能携带任意字符串、
-    /// 且客户端有现成弹泡 UI（UI_SecretChatOverlay :82596）的包。客户端不做颜色校验，
-    /// 所以不需要客户端装本模块。
+    /// 通道（⚠️ 0.2.0 起语义已变，见 `docs/浮泡与聊天通道-0.2.0.md`）：
+    ///   - 房主自造 S_CHAT_MESSAGE{Type = SecretChat} 承载所有自定义文案。0.1.x 里它渲染成
+    ///     屏幕浮泡（UI_SecretChatOverlay）；0.2.0 把它改成了黑↔黑幕无线电（UI_MastermindRadio），
+    ///     且门禁要求 (Black‖Dark) + KnownBlackIds 非空，本模式没有黑幕 ⇒ 这些文案**没有泡泡**，
+    ///     只剩发信机里的 DeviceChat 副本（NoticeToWhiteChannel）可回看。
+    ///   - 死亡还有一个原版固定台词横幅：S_SYSTEM_MESSAGE{BlackKilled}
+    ///     （「黑击杀了一名白。」窄横幅 + 刀音），见 BroadcastKillBanner。
     ///
     /// 分发方式：
     ///   进房介绍 —— 单发给该玩家，{knife} 按发刀模式替换
@@ -27,10 +30,9 @@ namespace HideAndSeek.Features.Broadcast
     ///   公开黑方身份（RevealBlackOnKnife）—— 拿刀通告内换行追加；开局发刀模式追加进白方
     ///   开局消息，并把该条消息按 DeviceChat 记进公共发信机（可回看，见 NoticeToWhiteChannel）
     ///
-    /// 已知限制（客户端行为，属预期）：死亡玩家收不到弹泡（:82641 的 !IsAlive 会 skip）；
-    /// 播报会写进 SecretLog 并在主机迁移时重放（ReplaySecretChatTo :171972）；
-    /// 对讲机界面 AddRow（:46801）会用 DeviceId 反查名字，故这里用魔数；
-    /// Time 必须填当前 SurviveTime，否则客户端按过期丢弃（:82645）。
+    /// 已知限制：0.2.0 的 SecretChat 不落历史、不写日志，客户端只保留最后一条（RadioLatest）；
+    /// 发信机界面 AddRow（:46801）会用 DeviceId 反查名字，故这里用魔数；
+    /// Time 必须填当前 SurviveTime，否则客户端按过期丢弃。
     /// </summary>
     [HarmonyPatch]
     [PatchFeature(
@@ -81,6 +83,11 @@ namespace HideAndSeek.Features.Broadcast
         [ConfigField("{name} 已经死亡({alive}/{total})",
             "死亡通告。占位符：{name} 死者名 / {alive} 剩余存活白方数（含露娜）/ {total} 开局白方总数。")]
         public static ConfigEntry<string> DeathAnnounce;
+
+        [ConfigField(true,
+            "有人阵亡时，给除黑方以外的所有人播一条原版「黑击杀了一名白。」横幅（窄横幅 + 刀音）。" +
+            "文字取自客户端本地化表，房主端改不了；要自定义文案请改上一条「死亡通告」。")]
+        public static ConfigEntry<bool> KillBanner;
 
         [ConfigField("捉迷藏开始了~", "拿刀通告（仅自行拿刀模式发出；自动指定黑方时不发）。")]
         public static ConfigEntry<string> WeaponTaken;
@@ -618,6 +625,48 @@ namespace HideAndSeek.Features.Broadcast
                 ("name", name),
                 ("alive", aliveWhites.ToString()),
                 ("total", TotalWhites(room).ToString())));
+
+            BroadcastKillBanner(room, __instance);
+        }
+
+        /// <summary>
+        /// 全房（除黑方）的「有人被杀了」横幅。
+        ///
+        /// 为什么用 BlackKilled：0.2.0 里能表达「有人被杀」的固定台词只有它 ——
+        /// 客户端把它渲染成 BlackKillAlert「黑击杀了一名白。」（0.2.0:106165-106168，窄横幅
+        /// 1040px / 5 秒 + GiveKnife 音效）。另一条 WeaponUnavailableAfterKill 说的是
+        /// 「凶器不可再用」，语义不符。文案取自客户端本地化表，房主端改不了。
+        ///
+        /// 排除黑方本人：他自己就是凶手，再收到「黑击杀了…」没有意义（原版这条也只发给黑幕，
+        /// 0.2.0:229242-229251；本模式没有黑幕，所以原本谁都不会看到）。
+        /// 黑方自己阵亡时不播 —— 那句话会变成假话（死者正是黑）。
+        /// </summary>
+        private static void BroadcastKillBanner(GameRoom room, GamePlayer dead)
+        {
+            if (KillBanner == null || !KillBanner.Value)
+                return;
+
+            var black = room.Players.FirstOrDefault(p =>
+                p?.PublicInfo != null
+                && (p.Color == EPlayerColor.Black || p.Color == EPlayerColor.Dark));
+            int blackId = black?.PublicInfo?.PlayerId ?? 0;
+            int deadId = dead?.PublicInfo?.PlayerId ?? 0;
+
+            if (blackId != 0 && blackId == deadId)
+                return;
+
+            try
+            {
+                room.Broadcast(new S_SYSTEM_MESSAGE
+                {
+                    Type = ESystemMessageType.BlackKilled,
+                    Value = -1,
+                }, blackId);
+            }
+            catch (global::System.Exception ex)
+            {
+                Plugin.Log.LogWarning($"[HS] 击杀横幅：发送失败 — {ex.Message}");
+            }
         }
 
         /// <summary>
