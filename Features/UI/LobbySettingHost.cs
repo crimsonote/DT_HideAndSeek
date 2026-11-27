@@ -9,8 +9,13 @@ namespace HideAndSeek.Features.UI
     /// <summary>
     /// 「详细设置」里 HideAndSeek 自己页签的运行时宿主。
     ///
-    /// 职责：按 <see cref="SettingRegistry"/> 建页签与面板 → 维护"难度 / 其他 / 我的页签"三页互斥的可见性
+    /// 职责：按 <see cref="SettingRegistry"/> 建页签与面板 → 维护"原版页签 / 我的页签"互斥的可见性
     /// → 把配置值同步进控件 → 把用户改动写回配置并落盘 → 房主闸门。
+    ///
+    /// ⚠ <b>原版页签与内容页的个数、名字都随游戏版本变</b>（0.1.x 两页：难度 / 其他；
+    /// 0.2.0 三页：生存难度 / 推理难度 / 其他，页名也从 Preset_Difficulty 改成 Preset_Survival）。
+    /// 所以这里一律<b>按结构枚举</b>原版页签与原版内容页（构建时快照），任何一处写死名字都会
+    /// 在换版本时静默取到 null —— 表现是"切到本模块页签，原版某一页没被收起，两层内容叠在一起"。
     ///
     /// 挂在 <c>UI_LobbyPreset</c> 的 GameObject 上，随弹窗生命周期自动销毁。
     /// 互斥与排布<b>都交给原版预制件自带的组件</b>：
@@ -21,18 +26,25 @@ namespace HideAndSeek.Features.UI
     /// </summary>
     internal sealed class LobbySettingHost : MonoBehaviour
     {
-        // ── prefab 层级常量：全部来自 UI_LobbyPreset 的实测 dump（交接文档 §4.2 / §4.5）──
+        // ── prefab 层级常量：来自 UI_LobbyPreset 的实测 dump（0.2.0 来源：
+        //    common_prefab_assets_all_*.bundle → UI_LobbyPreset/PresetPanel/…）──
         private const string TabBarPath = "PresetPanel/FooterToggleGroup";
         private const string PanelRootPath = "PresetPanel/PresetPanels";
-        private const string OriginalDifficultyTabName = "Toggle_Difficulty";
-        private const string OriginalEtcTabName = "Toggle_ETC";
-        private const string OriginalDifficultyPanelName = "Preset_Difficulty";
-        private const string OriginalEtcPanelName = "Preset_ETC";
+
+        /// <summary>页签模板的<b>首选</b>名字（原版最右侧的「其他」页签）。取不到时退到"最后一个带 Toggle 的子物体"。</summary>
+        private const string PreferredTabTemplateName = "Toggle_ETC";
+
+        /// <summary>内容骨架路径：本模块克隆原版某一页的 Scroll View 骨架，清空行后塞自己的设置项。</summary>
         private const string ContentPath = "Scroll View/Viewport/ETCPresetContent";
-        private const string RowTemplatePath = "Scroll View/Viewport/ETCPresetContent/MastermindVoteLoss";
+
+        /// <summary>开关行模板（原版 MastermindVoteLoss 行：TitleBg + Toggle）。0.2.0 里游戏已不再绑定这一行，但 prefab 仍在。</summary>
+        private const string RowTemplateName = "MastermindVoteLoss";
 
         /// <summary>整数滑条行的占位模板（原版 WeaponMove 行：Slider + UI_GaugeSlider + NumberBg/WeaponMoveValue）。</summary>
-        private const string SliderRowTemplatePath = "Scroll View/Viewport/ETCPresetContent/WeaponMove";
+        private const string SliderRowTemplateName = "WeaponMove";
+
+        private const string RowTemplatePath = ContentPath + "/" + RowTemplateName;
+        private const string SliderRowTemplatePath = ContentPath + "/" + SliderRowTemplateName;
 
         private const string TabOnSprite = "setting_tab_on.sprite";
         private const string TabOffSprite = "setting_tab_off.sprite";
@@ -61,14 +73,18 @@ namespace HideAndSeek.Features.UI
 
         private readonly List<TabRuntime> _tabs = new List<TabRuntime>();
 
-        private GameObject _originalDifficultyPanel;
-        private GameObject _originalEtcPanel;
-        private Toggle _originalDifficultyToggle;
-        private Toggle _originalEtcToggle;
-        private Image _originalDifficultyImage;
-        private Image _originalEtcImage;
-        private TMP_Text _originalDifficultyLabel;
-        private TMP_Text _originalEtcLabel;
+        /// <summary>
+        /// 原版页签（构建时快照，<b>不含</b>本模块克隆出来的）。
+        /// 按"页签栏里带 <see cref="Toggle"/> 的子物体"枚举，不写死名字：0.1.x 只有两个
+        /// （Toggle_Difficulty / Toggle_ETC），0.2.0 是三个（Toggle_Survival / Toggle_Deduction / Toggle_ETC）。
+        /// </summary>
+        private readonly List<Transform> _originalTabs = new List<Transform>();
+
+        /// <summary>
+        /// 原版内容页（构建时快照）。切到本模块页签时必须<b>全部</b>收起 ——
+        /// 0.2.0 起原版有三页，只收起其中两页会让剩下的那一页与本模块浮在同一位子上（两层内容叠在一起）。
+        /// </summary>
+        private readonly List<GameObject> _originalPanels = new List<GameObject>();
 
         // ── 补丁入口（LobbySettingPatches 的三个 Postfix 直接调这三条）──
 
@@ -93,7 +109,7 @@ namespace HideAndSeek.Features.UI
         }
 
         /// <summary><c>UI_LobbyPreset.Refresh</c> 之后：同步配置值 + 应用房主闸门。
-        /// Refresh 是每次打开弹窗都会走的路径（<c>ACS:76078</c>），所以这里也是"重进后值还在"的验证点。</summary>
+        /// Refresh 是每次打开弹窗都会走的路径（0.2.0 Assembly-CSharp.decompiled.cs:74182-74191），所以这里也是"重进后值还在"的验证点。</summary>
         internal static void OnPresetRefresh(UI_LobbyPreset preset)
         {
             var host = GetHost(preset);
@@ -145,46 +161,43 @@ namespace HideAndSeek.Features.UI
         {
             Transform tabBar = root.Find(TabBarPath);
             Transform panelRoot = root.Find(PanelRootPath);
-            Transform etcPanel = panelRoot != null ? panelRoot.Find(OriginalEtcPanelName) : null;
 
-            Transform tabTemplate = tabBar != null ? tabBar.Find(OriginalEtcTabName) : null;
-            Transform contentTemplate = etcPanel != null ? etcPanel.Find(ContentPath) : null;
-            Transform rowTemplate = etcPanel != null ? etcPanel.Find(RowTemplatePath) : null;
+            // 骨架模板 = 「里面有 MastermindVoteLoss 行」的那一页（0.2.0 是「其他」页）。
+            // 不按页名找：页名在 0.2.0 从 Preset_Difficulty/Preset_ETC 变成 Preset_Survival/Preset_Deduction/Preset_ETC。
+            Transform skeletonPanel = panelRoot != null ? FindPanelContaining(panelRoot, RowTemplatePath) : null;
+
+            Transform tabTemplate = tabBar != null ? FindTabTemplate(tabBar) : null;
+            Transform contentTemplate = skeletonPanel != null ? skeletonPanel.Find(ContentPath) : null;
+            Transform rowTemplate = skeletonPanel != null ? skeletonPanel.Find(RowTemplatePath) : null;
             // 滑条模板单独取：缺了只影响滑条项（记警告、跳过那一项），不能让整页失败。
-            Transform sliderRowTemplate = etcPanel != null ? etcPanel.Find(SliderRowTemplatePath) : null;
+            Transform sliderRowTemplate = skeletonPanel != null ? skeletonPanel.Find(SliderRowTemplatePath) : null;
             if (sliderRowTemplate == null)
             {
                 Log.Warn($"找不到滑条行模板 {SliderRowTemplatePath} —— 滑条类设置项会被跳过（其余项不受影响）。");
             }
 
-            if (tabBar == null || panelRoot == null || etcPanel == null ||
+            if (tabBar == null || panelRoot == null || skeletonPanel == null ||
                 tabTemplate == null || contentTemplate == null || rowTemplate == null)
             {
                 Log.Error(
                     "设置页签构建失败：prefab 层级路径未命中（" +
-                    $"tabBar={tabBar != null}, panelRoot={panelRoot != null}, etcPanel={etcPanel != null}, " +
+                    $"tabBar={tabBar != null}, panelRoot={panelRoot != null}, skeletonPanel={skeletonPanel != null}, " +
                     $"tabTemplate={tabTemplate != null}, contentTemplate={contentTemplate != null}, " +
                     $"rowTemplate={rowTemplate != null}）。" +
-                    "若上游改了 prefab 结构，请按交接文档 §8.3 上运行时探针后更新本类的路径常量。");
+                    "若游戏改了 prefab 结构，请按交接文档 §8.3 上运行时探针后更新本类的路径常量。");
                 return;
             }
 
-            _originalDifficultyPanel = FindGameObject(panelRoot, OriginalDifficultyPanelName);
-            _originalEtcPanel = etcPanel.gameObject;
-
-            _originalDifficultyToggle = FindToggle(tabBar, OriginalDifficultyTabName);
-            _originalEtcToggle = FindToggle(tabBar, OriginalEtcTabName);
-            _originalDifficultyImage = FindImage(tabBar, OriginalDifficultyTabName);
-            _originalEtcImage = FindImage(tabBar, OriginalEtcTabName);
-            _originalDifficultyLabel = FindLabel(tabBar, OriginalDifficultyTabName);
-            _originalEtcLabel = FindLabel(tabBar, OriginalEtcTabName);
+            // 必须在克隆之前快照：克隆出来的页签/面板也挂在同样两个容器下，晚一步就会把
+            // 本模块自己的东西当成"原版"，切页时互相关掉。
+            SnapshotOriginal(tabBar, panelRoot);
 
             int index = 0;
             foreach (var tab in SettingRegistry.Tabs)
             {
                 var runtime = new TabRuntime { Tab = tab };
                 BuildTab(tabBar, tabTemplate.gameObject, runtime, index);
-                BuildPanel(panelRoot, etcPanel.gameObject, rowTemplate.gameObject,
+                BuildPanel(panelRoot, skeletonPanel.gameObject, rowTemplate.gameObject,
                     sliderRowTemplate != null ? sliderRowTemplate.gameObject : null, runtime, index);
                 _tabs.Add(runtime);
                 index++;
@@ -205,6 +218,30 @@ namespace HideAndSeek.Features.UI
             Log.Info($"设置页签已构建：{_tabs.Count} 个页签 / {rowCount} 个设置项，当前{(IsHost() ? "是房主（可改）" : "非房主（只读）")}。");
         }
 
+        /// <summary>
+        /// 快照原版页签与原版内容页。<b>必须在克隆之前调用</b>，否则本模块克隆出来的页签/面板
+        /// 也会挂进同样两个容器，被当成"原版"而互相关掉。
+        /// </summary>
+        /// <param name="tabBar">原版页签栏（FooterToggleGroup）。</param>
+        /// <param name="panelRoot">原版内容页容器（PresetPanels）。</param>
+        private void SnapshotOriginal(Transform tabBar, Transform panelRoot)
+        {
+            _originalTabs.Clear();
+            _originalPanels.Clear();
+
+            for (int i = 0; i < tabBar.childCount; i++)
+            {
+                Transform child = tabBar.GetChild(i);
+                // 只认页签按钮：页签栏里可能还有装饰性子物体，按 Toggle 过滤比按名字白名单稳。
+                if (child.GetComponent<Toggle>() != null) _originalTabs.Add(child);
+            }
+
+            for (int i = 0; i < panelRoot.childCount; i++)
+                _originalPanels.Add(panelRoot.GetChild(i).gameObject);
+
+            Log.Info($"原版页签 {_originalTabs.Count} 个、原版内容页 {_originalPanels.Count} 个（切到本模块页签时全部收起）。");
+        }
+
         private void BuildTab(Transform tabBar, GameObject template, TabRuntime runtime, int index)
         {
             var tabGo = UnityEngine.Object.Instantiate(template, tabBar);
@@ -212,8 +249,8 @@ namespace HideAndSeek.Features.UI
             tabGo.SetActive(true);   // 模板可能正被原版 SwitchTab 关掉（R2）
 
             // ⚠ Instantiate 会把 UI_EventHandler 上原版的点击监听器一起复制过来。
-            // 不清掉的话，点我的页签会同时触发原版 SwitchTab(difficulty:false)，
-            // 它会把 Toggle_ETC 置为选中 → 两个页签同时高亮（交接文档 R1，最易踩最难查）。
+            // 不清掉的话，点我的页签会同时触发原版 SwitchTab（把原版某个页签置为选中）
+            // → 两个页签同时高亮（交接文档 R1，最易踩最难查）。
             var handler = tabGo.GetComponent<UI_EventHandler>();
             if (handler != null) handler.Clear();
             UI_Base.BindEvent(tabGo, _ => OnTabClicked(runtime));   // 与原版一致：走 UI_EventHandler，不是 onValueChanged
@@ -317,19 +354,18 @@ namespace HideAndSeek.Features.UI
             }
         }
 
-        // ── 可见性：难度 / 其他 / 我的页签 三选一 ──
+        // ── 可见性：原版页签 / 我的页签 互斥 ──
 
-        /// <summary>点我的页签：收起原版两页，只显示我的。</summary>
+        /// <summary>点我的页签：收起<b>全部</b>原版页，只显示我的。</summary>
         private void OnTabClicked(TabRuntime target)
         {
             try
             {
                 if (target == null || target.Panel == null) return;
 
-                if (_originalDifficultyPanel != null) _originalDifficultyPanel.SetActive(false);
-                if (_originalEtcPanel != null) _originalEtcPanel.SetActive(false);
+                HideOriginalPanels();
 
-                // 原版两个页签的底图与文字色只有原版 SwitchTab 会改；我们绕过了它，必须自己复位，
+                // 原版页签的底图与文字色只有原版 SwitchTab 会改；我们绕过了它，必须自己复位，
                 // 否则会出现"原版页签还亮着 + 我的页签也亮着"。
                 ResetOriginalTabs();
 
@@ -347,7 +383,7 @@ namespace HideAndSeek.Features.UI
             }
         }
 
-        /// <summary>原版切回它自己两页时，收起我的面板。</summary>
+        /// <summary>原版切回它自己的页时，收起我的面板。</summary>
         private void HideMine()
         {
             foreach (var runtime in _tabs)
@@ -357,14 +393,35 @@ namespace HideAndSeek.Features.UI
             }
         }
 
+        /// <summary>收起全部原版内容页。原版 <c>SwitchTab</c> 只认它自己的 <c>_tabPages</c>，我们绕过了它。</summary>
+        private void HideOriginalPanels()
+        {
+            for (int i = 0; i < _originalPanels.Count; i++)
+            {
+                GameObject panel = _originalPanels[i];
+                if (panel != null && panel.activeSelf) panel.SetActive(false);
+            }
+        }
+
+        /// <summary>
+        /// 把原版页签的选中态复位（勾选 + 文字色 + 底图）。原版这些只有它自己的 <c>SwitchTab</c> 会改，
+        /// 而我们绕过了 <c>SwitchTab</c> ⇒ 必须逐页复位，否则会出现"原版页签还亮着 + 我的页签也亮着"。
+        /// </summary>
         private void ResetOriginalTabs()
         {
-            if (_originalDifficultyToggle != null) _originalDifficultyToggle.SetIsOnWithoutNotify(false);
-            if (_originalEtcToggle != null) _originalEtcToggle.SetIsOnWithoutNotify(false);
-            if (_originalDifficultyLabel != null) _originalDifficultyLabel.color = Color.white;
-            if (_originalEtcLabel != null) _originalEtcLabel.color = Color.white;
-            SetTabSprite(_originalDifficultyImage, false);
-            SetTabSprite(_originalEtcImage, false);
+            for (int i = 0; i < _originalTabs.Count; i++)
+            {
+                Transform tab = _originalTabs[i];
+                if (tab == null) continue;
+
+                Toggle toggle = tab.GetComponent<Toggle>();
+                if (toggle != null) toggle.SetIsOnWithoutNotify(false);
+
+                TMP_Text label = tab.GetComponentInChildren<TMP_Text>(true);
+                if (label != null) label.color = Color.white;
+
+                SetTabSprite(tab.GetComponent<Image>(), false);
+            }
         }
 
         private static void SetTabSelected(TabRuntime runtime, bool on)
@@ -375,7 +432,7 @@ namespace HideAndSeek.Features.UI
             if (runtime.Label != null) runtime.Label.color = on ? TabSelectedColor : Color.white;
         }
 
-        /// <summary>底图切换，照抄原版 <c>UI_LobbyPreset.SetTabSprite</c>（ACS:56896-56903）。</summary>
+        /// <summary>底图切换，照抄原版 <c>UI_LobbyPreset.SetTabSprite</c>（0.2.0 Assembly-CSharp.decompiled.cs:74283-74290）。</summary>
         private static void SetTabSprite(Image image, bool on)
         {
             if (image == null) return;
@@ -424,7 +481,7 @@ namespace HideAndSeek.Features.UI
 
         /// <summary>
         /// 房主闸门。语义照抄原版 <c>UI_LobbyPreset.ApplyHostGate</c> / <c>SetPanelGate</c>
-        /// （ACS:57113-57127）：非房主进这个页面时面板半透明且不可交互 —— 原版本身就是只读的。
+        /// （0.2.0 Assembly-CSharp.decompiled.cs:74567-74584）：非房主进这个页面时面板半透明且不可交互 —— 原版本身就是只读的。
         /// </summary>
         private void ApplyGate()
         {
@@ -527,28 +584,41 @@ namespace HideAndSeek.Features.UI
 
         // ── 层级查找小工具（取不到就返回 null，调用方各自兜底）──
 
-        private static GameObject FindGameObject(Transform parent, string name)
+        /// <summary>
+        /// 在面板容器里找"含指定行模板"的那一页，用作内容骨架。
+        /// 不按页名找：0.2.0 把两页拆成三页并改了页名（Preset_Difficulty → Preset_Survival / Preset_Deduction），
+        /// 按名字找会在换版本时静默取到 null。
+        /// </summary>
+        /// <param name="panelRoot">原版内容页的容器（PresetPanels）。</param>
+        /// <param name="rowPath">行模板相对页根的路径。</param>
+        /// <returns>命中的页；都没有则返回 null。</returns>
+        private static Transform FindPanelContaining(Transform panelRoot, string rowPath)
         {
-            Transform child = parent.Find(name);
-            return child != null ? child.gameObject : null;
+            for (int i = 0; i < panelRoot.childCount; i++)
+            {
+                Transform child = panelRoot.GetChild(i);
+                if (child.Find(rowPath) != null) return child;
+            }
+            return null;
         }
 
-        private static Toggle FindToggle(Transform parent, string name)
+        /// <summary>
+        /// 取页签模板：优先原版最右侧的「其他」页签（本模块的页签会追加在它后面），
+        /// 名字优先、取不到就退到"最后一个带 Toggle 的子物体"。
+        /// </summary>
+        /// <param name="tabBar">原版页签栏（FooterToggleGroup）。</param>
+        /// <returns>可克隆的页签模板；没有则返回 null。</returns>
+        private static Transform FindTabTemplate(Transform tabBar)
         {
-            Transform child = parent.Find(name);
-            return child != null ? child.GetComponent<Toggle>() : null;
-        }
+            Transform named = tabBar.Find(PreferredTabTemplateName);
+            if (named != null && named.GetComponent<Toggle>() != null) return named;
 
-        private static Image FindImage(Transform parent, string name)
-        {
-            Transform child = parent.Find(name);
-            return child != null ? child.GetComponent<Image>() : null;
-        }
-
-        private static TMP_Text FindLabel(Transform parent, string name)
-        {
-            Transform child = parent.Find(name);
-            return child != null ? child.GetComponentInChildren<TMP_Text>(true) : null;
+            for (int i = tabBar.childCount - 1; i >= 0; i--)
+            {
+                Transform child = tabBar.GetChild(i);
+                if (child.GetComponent<Toggle>() != null) return child;
+            }
+            return null;
         }
     }
 }

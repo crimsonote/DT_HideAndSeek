@@ -113,21 +113,42 @@ SettingRegistry.Register("更多", 200,
 
 ## 6. prefab 路径常量（`LobbySettingHost` 顶部）
 
-全部来自 `UI_LobbyPreset` prefab 的实测 dump（`.tmps/lobbyprefab_full.txt`，来源 bundle
-`common_prefab_assets_all_*.bundle`），不是猜的：
+全部来自 `UI_LobbyPreset` prefab 的实测 dump（来源 bundle
+`common_prefab_assets_all_*.bundle`，0.2.0 已复核），不是猜的：
 
 | 常量 | 值 |
 |---|---|
 | `TabBarPath` | `PresetPanel/FooterToggleGroup` |
 | `PanelRootPath` | `PresetPanel/PresetPanels` |
-| 原版页签 | `Toggle_Difficulty`、`Toggle_ETC`（**页签栏不在 `UI_LobbyPreset.GameObjects` 枚举里**，代码取不到，只能按路径/父物体反推） |
-| 原版面板 | `Preset_Difficulty`、`Preset_ETC` |
+| `PreferredTabTemplateName` | `Toggle_ETC`（**只是首选**；取不到就退到"页签栏里最后一个带 `Toggle` 的子物体"） |
 | `ContentPath` | `Scroll View/Viewport/ETCPresetContent` |
-| `RowTemplatePath` | `Scroll View/Viewport/ETCPresetContent/MastermindVoteLoss` |
+| `RowTemplateName` | `MastermindVoteLoss`（开关行模板） |
+| `SliderRowTemplateName` | `WeaponMove`（滑条行模板） |
+
+### 原版页签与页数：**按结构枚举，不写死名字**
+
+原版页签栏不在 `UI_LobbyPreset.GameObjects` 枚举里（代码取不到），而且**页数与页名都随版本变**：
+
+| 版本 | 页签 | 内容页 |
+|---|---|---|
+| 0.1.21 | `Toggle_Difficulty`、`Toggle_ETC` | `Preset_Difficulty`、`Preset_ETC` |
+| 0.2.0 | `Toggle_Survival`、`Toggle_Deduction`、`Toggle_ETC` | `Preset_Survival`、`Preset_Deduction`、`Preset_ETC` |
+
+所以宿主在 `SnapshotOriginal` 里对两个容器做**构建时快照**：
+
+- 原版页签 = `FooterToggleGroup` 下所有带 `Toggle` 的子物体；
+- 原版内容页 = `PresetPanels` 下所有直接子物体。
+
+点本模块页签时 `HideOriginalPanels()` 把**全部**原版页收起、`ResetOriginalTabs()` 把**全部**原版页签复位。
+⚠ 这里一旦退回"按名字找一两页"，换版本时就会静默取到 null —— 实测症状是
+**切到《捉迷藏》后原版某一页没被收起，两层内容叠在一起**（0.2.0 新增了推理难度页、且把
+`Preset_Difficulty` 改名成 `Preset_Survival`，0.1.x 的两页写法因此全部落空）。
+同理，内容骨架页也不按页名找，而是找"里面有 `MastermindVoteLoss` 行"的那一页（`FindPanelContaining`）。
 
 路径全部未命中时**只会打一条 Error 日志并安静退出**（不影响游戏本体），
 日志形如 `[HS][UI] 设置页签构建失败：prefab 层级路径未命中（tabBar=False, ...）`
-—— 看到这条就说明上游改了 prefab 结构，按交接文档 §8.3 上运行时探针重新对路径。
+—— 看到这条就说明游戏改了 prefab 结构，按交接文档 §8.3 上运行时探针重新对路径。
+构建成功时也会打一行 `原版页签 N 个、原版内容页 M 个`，换版本后先看这个数字对不对。
 
 页签选中态视觉（底图 + 文字色）是**复刻**原版 `UI_LobbyPreset.SwitchTab` / `SetTabSprite`
 的：底图 `setting_tab_on.sprite` / `setting_tab_off.sprite`，选中文字色 `#FF2E70`。
@@ -160,9 +181,12 @@ pwsh -File deploy.ps1
 [HS] HideAndSeek 1.1.0 加载完成（…）：启用 N，跳过 M，失败 0。
 ```
 
-进游戏：大厅选中房主 → 点「详细设置」→ 第三个页签《捉迷藏》→
-三行开关可点 → 改完退出重进，值还在（这一步专门验证 `Save()` 有没有漏）→
-非房主进同一页面，开关变半透明且点不动。
+进游戏：大厅选中房主 → 点「详细设置」→ 最右侧页签《捉迷藏》→
+各设置项可点 → 改完退出重进，值还在（这一步专门验证 `Save()` 有没有漏）→
+非房主进同一页面，设置项变半透明且点不动。
+
+**页签可见性回归（每次改这块都要跑）**：依次点「生存难度」→「捉迷藏」、「推理难度」→「捉迷藏」、
+「其他」→「捉迷藏」，每次都必须**只剩**《捉迷藏》一页的内容；再点任一原版页签，本模块内容必须收起。
 
 ---
 

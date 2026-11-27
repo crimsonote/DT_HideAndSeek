@@ -9,7 +9,7 @@ namespace HideAndSeek.Features.UI
     /// 三个钩子<b>平级</b>放在 L0 类下（都是 L1）—— 补丁嵌套只有一层，L2 会静默失效且日志不报错：
     /// <list type="bullet">
     /// <item><c>Init</c>：建页签与面板。弹窗实例被缓存，Init 只生效一次（<c>InitBase._init</c> 守卫）。</item>
-    /// <item><c>Refresh</c>：每次打开弹窗都走（<c>ACS:76078</c>），同步配置值 + 房主闸门。</item>
+    /// <item><c>Refresh</c>：每次打开弹窗都走（0.2.0 Assembly-CSharp.decompiled.cs:74182-74191），同步配置值 + 房主闸门。</item>
     /// <item><c>SwitchTab</c>：原版切回自己的两页时收起我的面板。原版该方法硬编码两页签，<b>不改它</b>。</item>
     /// </list>
     ///
