@@ -24,11 +24,16 @@ namespace HideAndSeek.Features.Rule
     ///   - 角色是露娜但技能已被偷/被换掉的人**不算**露娜系 ——
     ///     否则最后只剩一个没有露娜技能的露娜时，会误触发黑胜 + 项圈自爆。
     ///
-    /// 结算直接复用原版 GameRoom.GameOver()（:171389），它已包含需求所要的完整演出：
+    /// 结算走 <see cref="EndingRuleFeature.SettleBlackWin"/>（手写复刻原版 GameOver 的演出：
     ///     EndClass 提示 → 判黑方胜 → 对存活白方 S_STOP_CONTROL + OnDeadCollarBomb（项圈自爆）
-    ///     → 7.5 秒后进入总结算
+    ///     → 7.5 秒后进入总结算）。
     ///
-    /// 注：不分配黑幕时 MasterMind 为 null，GameOver 内部的 PrimaryWinnerId 会是 0
+    /// ★ **不要改回 `room.GameOver()`**：0.2.2 的 GameOver 传
+    ///   `ApplyTeamResults(false, timeOver: true)`，会把 `EPlayerColor.Black` 判成 Dead
+    ///   并一起自爆 —— 本模式没有黑幕时，黑刀胜利会变成全场无赢家（实机 bug）。
+    ///   详见 <see cref="EndingRuleFeature.SettleBlackWin"/> 的注释。
+    ///
+    /// 注：不分配黑幕时 MasterMind 为 null，PrimaryWinnerId 为 0
     /// —— 语义上"没有单一主赢家"，可接受；不额外修正，避免重复触发 ApplyTeamResults。
     /// </summary>
     [HarmonyPatch(typeof(GamePlayer), nameof(GamePlayer.OnDead))]
@@ -80,13 +85,11 @@ namespace HideAndSeek.Features.Rule
             if (!OnlyLunaSideAlive(room))
                 return;
 
-            // 【结局裁定】一局只执行一次 —— 本钩子挂 `OnDead` / `RuleBreaker` / 每秒 `SurvivalTick`
-            // 三个触发点，且可能与"倒计时归零"那条同时成立。
-            if (!EndingRuleFeature.Claim("黑胜", "非露娜系白方已全部淘汰"))
-                return;
-
             Plugin.Log.LogInfo("[HS] BlackWin：非露娜系白方已全部淘汰 → 判黑方胜利。");
-            room.GameOver();
+
+            // 【结局裁定】在 SettleBlackWin 内部 Claim；这里不要再 Claim 一次，
+            // 否则第二次 Claim 必返回 false，整局静默不结算。
+            EndingRuleFeature.SettleBlackWin(room, "非露娜系白方已全部淘汰");
         }
 
         /// <summary>

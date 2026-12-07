@@ -717,11 +717,21 @@ namespace HideAndSeek.Features.Replay
             [HarmonyPostfix]
             private static void Postfix(bool __result, string kind)
             {
-                // Claim 是「一局一次结局裁定」的唯一收口；只认白胜，黑胜由 BlackWinHook 处理。
-                if (!__result || kind != "白胜")
+                // Claim 是「一局一次结局裁定」的唯一收口：白胜/黑胜都在这里记录。
+                // 黑胜已改走 EndingRuleFeature.SettleBlackWin（不再经过 GameRoom.GameOver），
+                // 所以必须在这里补记标签；GameOver 上的 BlackWinHook 保留给原版/其它路径。
+                if (!__result)
                     return;
 
                 if (!Armed)
+                    return;
+
+                if (kind == "黑胜")
+                {
+                    _ending = "黑方胜利";
+                    return;
+                }
+                if (kind != "白胜")
                     return;
 
                 _ending = "白方胜利";

@@ -208,44 +208,14 @@ namespace HideAndSeek.Features.Rule
         }
 
         /// <summary>
-        /// 判黑方胜。优先复用原版 GameOver（:171389，private），
-        /// 它会做完 EndClass 提示 → ResultType=BlackWin → 项链自爆 → 7.5s 后进结算，
-        /// 比自行复刻更不容易漏步骤。
+        /// 判黑方胜。**不要复用 0.2.2 的原版 GameOver**：它内部传
+        /// `ApplyTeamResults(false, timeOver: true)`，timeOver=true 会把 `EPlayerColor.Black`
+        /// 判成 Dead 并一起自爆（详见 <see cref="EndingRuleFeature.SettleBlackWin"/>）。
         /// </summary>
         private static void TriggerBlackWin(GameRoom room)
         {
-            // 【结局裁定】一局只执行一次 —— "倒计时归零但任务进度不足"（黑方任务）与通杀都可能走到这里。
-            if (!EndingRuleFeature.Claim("黑胜", "倒计时归零但任务进度不足"))
-                return;
-
-            var method = AccessTools.Method(typeof(GameRoom), "GameOver");
-            if (method != null)
-            {
-                try
-                {
-                    method.Invoke(room, null);
-                    return;
-                }
-                catch (global::System.Exception ex)
-                {
-                    Plugin.Log.LogWarning($"[HS] 调用原版 GameOver 失败，改用手写结算：{ex.Message}");
-                }
-            }
-
-            room.ResultType = EResultType.BlackWin;
-            room.ApplyTeamResults(false, false);   // 0.2.2 两参：(mastermindVotedOut, timeOver)；均 false 保持原版胜负语义
-
-            foreach (GamePlayer player in room.Players)
-                player.Session.Send(new S_STOP_CONTROL());
-
-            room.Broadcast(new S_ENDING_CAMERA { IsEnd = true });
-            room.PushAfter(7500, delegate
-            {
-                room.ChangeGameState(EGameState.TotalResult);
-                room.Broadcast(new S_ENDING_CAMERA { IsEnd = false });
-            });
-
-            Plugin.Log.LogInfo("[HS] 时间归零且任务未达标 → 判黑方胜利（手写结算）。");
+            // 【结局裁定】在 SettleBlackWin 内部 Claim；这里不要再 Claim 一次。
+            EndingRuleFeature.SettleBlackWin(room, "倒计时归零但任务进度不足");
         }
     }
 }

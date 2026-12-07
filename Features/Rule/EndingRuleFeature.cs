@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Linq;
 using System.Reflection;
 using HarmonyLib;
 using Protocol;
@@ -70,6 +71,60 @@ namespace HideAndSeek.Features.Rule
             _at = UnityEngine.Time.realtimeSinceStartup;
             Plugin.Log.LogInfo($"[HS] 结局裁定：**{kind}**（{reason}）。");
             return true;
+        }
+
+        /// <summary>
+        /// 黑方胜利结算 —— **禁止复用 0.2.2 的 `GameRoom.GameOver()`**。
+        ///
+        /// 0.2.2 的 `GameOver()` 内部调用
+        /// `ApplyTeamResults(mastermindVotedOut: false, timeOver: true)`，而
+        /// `timeOver == true` 会把 `EPlayerColor.Black` 强制判成 `Dead`；它的项圈自爆循环
+        /// 也只跳过 `EPlayerColor.Dark`。本模式默认不开黑幕（NoMasterMind）⇒ 黑方就是唯一的
+        /// `Black`：黑刀杀光白方后既被判输、又被炸死，全场没有赢家（实机 bug）。
+        ///
+        /// 这里按 0.1.x 的原版 GameOver 语义复刻演出：
+        ///   EndClass 提示 → `ResultType = BlackWin` → `ApplyTeamResults(false, false)` →
+        ///   对存活白方停控制 + 项圈自爆 → 7.5 秒后进总结算。
+        /// 与 0.2.2 GameOver 的区别只有两处：
+        ///   · 不传 `timeOver`，让 Black / Dark 都保持 Winner；
+        ///   · 自爆只针对白方，跳过 Black / Dark。
+        /// 刻意不发 `S_ENDING_CAMERA` —— 原版 GameOver 本来就没有这个包。
+        /// </summary>
+        internal static void SettleBlackWin(GameRoom room, string reason)
+        {
+            if (room == null)
+                return;
+            if (!Claim("黑胜", reason))
+                return;
+
+            // 顺序与原版 GameOver 一致：先提示，再改结果、再结算。
+            room.AlertMessageAllPlayers(ESystemMessageType.EndClass);
+            room.ResultType = EResultType.BlackWin;
+            room.PrimaryWinnerId = room.MasterMind?.PublicInfo?.PlayerId ?? 0;
+            room.ApplyTeamResults(false, false);   // timeOver 必须 false，见上方注释
+
+            // ToList：自爆会在 6 秒后触发 OnDead，不能边遍历边改集合。
+            foreach (GamePlayer player in room.AlivePlayers.ToList())
+            {
+                if (player?.PublicInfo == null)
+                    continue;
+                if (player.Color == EPlayerColor.Black || player.Color == EPlayerColor.Dark)
+                    continue;                      // 黑方是赢家，不自爆
+
+                player.Session?.Send(new S_STOP_CONTROL());
+                player.OnDeadCollarBomb(null);
+            }
+
+            if (room.State == EGameState.Survive)
+            {
+                room.PushAfter(7500, delegate
+                {
+                    // JobSerializer 的挂起任务不会被退房清理，必须复检。
+                    if (room.State != EGameState.Survive)
+                        return;
+                    room.ChangeGameState(EGameState.TotalResult);
+                });
+            }
         }
 
         /// <summary>每局开始复位裁定状态。</summary>
