@@ -187,7 +187,7 @@ namespace HideAndSeek.Features.Rule
                 return;
 
             room.ResultType = EResultType.WhiteWin;
-            room.ApplyTeamResults();
+            room.ApplyTeamResults(false, false);   // 0.2.2 两参：(mastermindVotedOut, timeOver)；均 false 保持原版胜负语义
 
             foreach (GamePlayer player in room.Players)
                 player.Session.Send(new S_STOP_CONTROL());
@@ -233,7 +233,7 @@ namespace HideAndSeek.Features.Rule
             }
 
             room.ResultType = EResultType.BlackWin;
-            room.ApplyTeamResults();
+            room.ApplyTeamResults(false, false);   // 0.2.2 两参：(mastermindVotedOut, timeOver)；均 false 保持原版胜负语义
 
             foreach (GamePlayer player in room.Players)
                 player.Session.Send(new S_STOP_CONTROL());

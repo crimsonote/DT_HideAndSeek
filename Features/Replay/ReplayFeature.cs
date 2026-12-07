@@ -711,12 +711,16 @@ namespace HideAndSeek.Features.Replay
         }
 
         /// <summary>「巡礼」—— 白胜：每个幸存者各一段，**同一段时间**、视角不同、依次播。</summary>
-        [HarmonyPatch(typeof(WhiteWinFeature), nameof(WhiteWinFeature.TriggerWhiteWin))]
+        [HarmonyPatch(typeof(EndingRuleFeature), nameof(EndingRuleFeature.Claim))]
         internal static class WhiteWinHook
         {
             [HarmonyPostfix]
-            private static void Postfix()
+            private static void Postfix(bool __result, string kind)
             {
+                // Claim 是「一局一次结局裁定」的唯一收口；只认白胜，黑胜由 BlackWinHook 处理。
+                if (!__result || kind != "白胜")
+                    return;
+
                 if (!Armed)
                     return;
 
