@@ -40,7 +40,7 @@ namespace HideAndSeek.Features.Broadcast
         description: "播报：进房规则介绍、开局身份提示、死亡通告、拿刀通告。支持 {name} {alive} {total} {knife} {sec} 占位符。",
         defaultEnabled: true,
         side: FeatureSide.Host)]
-    internal static class BroadcastFeature
+    internal static partial class BroadcastFeature
     {
         /// <summary>自定义设备 ID，避开真实 ChatDevice。</summary>
         private const int MagicDeviceId = 999999;
@@ -514,6 +514,8 @@ namespace HideAndSeek.Features.Broadcast
             if (auto && RevealEnabled && string.IsNullOrEmpty(reveal))
                 Plugin.Log.LogWarning(
                     "[HS] Broadcast：开局提示时还没有黑方（GrantDelayMs 是否大于 StartDelayMs？），本次不公开黑方身份。");
+            if (!string.IsNullOrEmpty(reveal))
+                StartRevealArrows(room);      // 身份公开的同时给出指向黑方的箭头（见 Feature.Arrow.cs）
 
             // 白方开局消息。结构（需求 #1）：
             //   ① **关于黑方的提示放到最开头**（原来是拼在末尾）
@@ -709,7 +711,10 @@ namespace HideAndSeek.Features.Broadcast
             {
                 string reveal = BlackRevealText(room);
                 if (!string.IsNullOrEmpty(reveal))
+                {
                     text = string.IsNullOrEmpty(text) ? reveal : text + "\n" + reveal;
+                    StartRevealArrows(room);  // 身份公开的同时给出指向黑方的箭头（见 Feature.Arrow.cs）
+                }
             }
 
             // 传统模式：拼在**同一条消息的开头**。分成两条的话第一条会被气泡顶掉。
