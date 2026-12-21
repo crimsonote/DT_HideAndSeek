@@ -24,7 +24,10 @@ namespace HideAndSeek.Core
     ///   - **命令桥**（<c>Console/ConsoleBridge.cs</c>）：装了就用 DT 的 Web 控制台执行 hs_*，
     ///     没装则整类静默跳过。
     ///
-    /// ⚠️ 注入用的是 BepInEx 的私有条目表（<see cref="ConfigEntries"/>），失败只降级记 WARNING：
+    /// 镜像优先走 DT_Tools 的外部配置 API（<c>DT_Tools.Api.ExternalConfig</c>，见
+    /// <see cref="TryMirrorViaExternalApi"/>）；没有该 API 时退回下面的旧反射路径。
+    ///
+    /// ⚠️ 旧路径注入用的是 BepInEx 的私有条目表（<see cref="ConfigEntries"/>），失败只降级记 WARNING：
     /// 镜像只是"让设置也能在 DT_Tools 页面里改"的便利，独立运行不依赖它。
     ///
     /// ⚠️ 镜像有一个副作用：DT_Tools 的 <c>Save()</c> 会把注入的条目一并写进它自己的
@@ -52,6 +55,18 @@ namespace HideAndSeek.Core
         public const string DtFeatureSideTypeName = "DT_Tools.Core.Attributes.FeatureSide";
 
         /// <summary>
+        /// 新版 DT_Tools 的外部配置 API：配置段、条目与标签统一经它登记，
+        /// 外部模组不再反射 BepInEx 的私有条目表，也不再手写标签位。
+        /// </summary>
+        public const string DtExternalConfigTypeName = "DT_Tools.Api.ExternalConfig";
+
+        /// <summary>外部配置 API 的模组描述类型（Register 的入参）。</summary>
+        public const string DtExternalDescriptorTypeName = "DT_Tools.Api.ExternalModDescriptor";
+
+        /// <summary>外部配置 API 的注册句柄类型（Register / Attach 的入参与返回值）。</summary>
+        public const string DtExternalHandleTypeName = "DT_Tools.Api.ExternalHandle";
+
+        /// <summary>
         /// 镜像目标：DT_Tools 的 ConfigFile。镜像成功后赋值 —— 写盘隔离（<see cref="DtMirrorGuard"/>）
         /// 据此判断"这次 Save 是不是它在写自己那一份"，避免误伤我们自己的 HideAndSeek.cfg。
         /// </summary>
@@ -66,9 +81,15 @@ namespace HideAndSeek.Core
         /// <summary>
         /// 把本模块已绑定的配置条目镜像进 DT_Tools 的 ConfigFile。
         /// 必须在全部 Bind 之后调用（否则镜像进去的是残缺的一批）。
+        /// 有 <c>DT_Tools.Api.ExternalConfig</c> 时交给它（Attach）；没有时反射 BepInEx 条目表。
         /// </summary>
         public static void TryMirror(ConfigFile own, ManualLogSource log)
         {
+            // 新 API 优先：探测到就只走新路径。同一 modId 若两条路都写，
+            // 条目会重复登记、标签位也会分叉。
+            if (TryMirrorViaExternalApi(own, log))
+                return;
+
             var dt = TryGetDtConfig();
             if (dt == null)
             {
@@ -122,6 +143,106 @@ namespace HideAndSeek.Core
                     $"[HS] 镜像到 DT CONFIG 页失败：{ex.Message}。" +
                     $"配置仍写在 {own.ConfigFilePath}，功能不受影响。");
             }
+        }
+
+        /// <summary>
+        /// 新版 DT_Tools 的外部配置 API 路径：<c>DT_Tools.Api.ExternalConfig</c>
+        /// （Register → DeclareTag / TryGetTag → Attach）。
+        /// </summary>
+        /// <remarks>
+        /// 探测方式与旧路径一致：<see cref="AccessTools.TypeByName(string)"/> 按类型名找，
+        /// 零编译期依赖。**探测到该 API 就只走这里**，不再反射 BepInEx 的条目表，
+        /// 也不再手写 <c>Engine.SectionTags</c> / <c>SectionGroups</c> / <c>SectionSides</c> ——
+        /// 同一 modId 两条路径都写会让条目重复登记、标签位分叉。
+        /// <para>
+        /// 方法不全（DT_Tools 版本介于两者之间）时返回 false，交回旧路径；
+        /// 一旦确认走新路径，运行期失败也只降级记 WARNING，不回落旧路径。
+        /// </para>
+        /// </remarks>
+        /// <returns>探测到新 API 并已处理返回 true；没有该 API 返回 false。</returns>
+        private static bool TryMirrorViaExternalApi(ConfigFile own, ManualLogSource log)
+        {
+            const string ModId = "HideAndSeek";
+            const string ModDisplayName = "捉迷藏";
+            const string TagKey = "HideAndSeek";
+            const string TagGroup = "外部程序";
+            const string TagLabel = "捉迷藏";
+            const string TagDescription = "捉迷藏玩法的全部设置";
+
+            var api = AccessTools.TypeByName(DtExternalConfigTypeName);
+            if (api == null)
+                return false;   // 没装 DT_Tools，或版本还没有这个 API
+
+            var descriptorType = AccessTools.TypeByName(DtExternalDescriptorTypeName);
+            var handleType = AccessTools.TypeByName(DtExternalHandleTypeName);
+            var register = descriptorType == null
+                ? null
+                : AccessTools.Method(api, "Register", new[] { descriptorType });
+            var attach = handleType == null
+                ? null
+                : AccessTools.Method(api, "Attach", new[] { handleType, typeof(ConfigFile) });
+            var declareTag = AccessTools.Method(api, "DeclareTag");
+            var tryGetTag = AccessTools.Method(api, "TryGetTag");
+
+            if (register == null || attach == null || (declareTag == null && tryGetTag == null))
+            {
+                log.LogWarning(
+                    "[HS] DT_Tools 有外部配置 API 但方法不全（"
+                    + $"Register={register != null}，Attach={attach != null}，"
+                    + $"DeclareTag={declareTag != null}，TryGetTag={tryGetTag != null}），"
+                    + "退回旧的镜像路径。");
+                return false;
+            }
+
+            try
+            {
+                object descriptor = Activator.CreateInstance(descriptorType);
+                descriptorType.GetField("Id")?.SetValue(descriptor, ModId);
+                descriptorType.GetField("DisplayName")?.SetValue(descriptor, ModDisplayName);
+                descriptorType.GetField("Author")?.SetValue(descriptor, string.Empty);
+
+                object handle = register.Invoke(null, new object[] { descriptor });
+                if (handle == null)
+                {
+                    log.LogWarning(
+                        "[HS] DT_Tools 外部配置 API 的 Register 返回空句柄，不再走旧镜像路径。"
+                        + $"配置仍写在 {own.ConfigFilePath}，功能不受影响。");
+                    return true;
+                }
+
+                // DeclareTag 幂等：同 key 返回原位。没有它时退回 TryGetTag（只查已登记的位）。
+                object tag = null;
+                if (declareTag != null)
+                {
+                    tag = declareTag.Invoke(null, new object[]
+                    {
+                        handle, TagKey, TagGroup, TagLabel, TagDescription
+                    });
+                }
+                else
+                {
+                    var args = new object[] { TagKey, null };
+                    if (tryGetTag.Invoke(null, args) is bool found && found)
+                        tag = args[1];
+                }
+
+                // Attach 把自有 ConfigFile 的条目接入 DT 的配置页（异步，排队到主线程）。
+                attach.Invoke(null, new object[] { handle, own });
+
+                log.LogInfo(
+                    $"[HS] 已通过 DT_Tools 外部配置 API 登记「{ModDisplayName}」："
+                    + $"modId={ModId}，标签位={(tag == null ? "未取到" : tag.ToString())}，"
+                    + $"配置以 {own.ConfigFilePath} 为准。");
+            }
+            catch (Exception ex)
+            {
+                // 已确认是新 API ⇒ 失败也只降级：回旧路径会把同一 modId 再登记一遍。
+                log.LogWarning(
+                    $"[HS] 经 DT_Tools 外部配置 API 登记失败：{ex.Message}。"
+                    + $"配置仍写在 {own.ConfigFilePath}，功能不受影响。");
+            }
+
+            return true;
         }
 
         /// <summary>
