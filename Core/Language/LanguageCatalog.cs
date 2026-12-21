@@ -23,7 +23,7 @@ namespace HideAndSeek.Core
     /// 所有文件只在第一次使用时读一次（<see cref="Reload"/> 可清掉缓存）。
     /// </para>
     /// <para>
-    /// 查找回退：请求的语言 → 它的基础语言（<c>zh-TW</c> → <c>zh</c>）→ 英文 → 中文 → null。
+    /// 查找回退：请求的语言 → 它的基础语言（<c>zh-TW</c> → <c>zh</c>）→ 中文（源文）→ 英文 → null。
     /// 调用方（<see cref="LanguageText"/>）在 null 时给出 <c>[missing:键]</c>。
     /// </para>
     /// </remarks>
@@ -78,8 +78,8 @@ namespace HideAndSeek.Core
         }
 
         /// <summary>
-        /// 查找顺序：请求的语言 → 基础语言（<c>zh-TW</c> → <c>zh</c>）→ 英文 → 中文。
-        /// 去重后返回，语言为空时从英文开始。
+        /// 查找顺序：请求的语言 → 基础语言（<c>zh-TW</c> → <c>zh</c>）→ 中文（源文）→ 英文。
+        /// 去重后返回，语言为空时从中文开始。
         /// </summary>
         private static List<string> Candidates(string language)
         {
@@ -93,8 +93,8 @@ namespace HideAndSeek.Core
                     list.Add(code.Substring(0, dash));
             }
 
-            AddCandidate(list, "en");
             AddCandidate(list, "zh");
+            AddCandidate(list, "en");
             return list;
         }
 
@@ -229,6 +229,8 @@ namespace HideAndSeek.Core
         // ── 内置最小表 ────────────────────────────────────────────────────
         // 只放 /lang 自己的文案：没有 zh.json / en.json 时它仍然完整可用。
         // 每个键都同时出现在随插件发布的两个 JSON 里；JSON 覆盖这里，两边应当一致。
+        // ⚠ 中文是源文：回退链是「请求语言 → 基础语言 → 中文 → 英文」，
+        //   所以 BuiltinZh 必须覆盖全部内置键，否则没有 zh.json 时会掉到英文。
 
         private static readonly Dictionary<string, string> BuiltinZh = new Dictionary<string, string>(StringComparer.Ordinal)
         {

@@ -11,7 +11,7 @@ namespace HideAndSeek.Core
     /// <para>语言解析顺序：共享表里该玩家登记的语言（<see cref="LanguageBridge.Get"/>）→
     /// 原版房间语言（Steam 大厅数据键 <c>lang</c>）→ 房主本机语言（<c>Managers.Language</c>）→ 英文。</para>
     /// <para>文本回退由 <see cref="LanguageCatalog.Get"/> 负责：请求的语言 → 基础语言 →
-    /// 英文 → 中文 → <c>[missing:键]</c>。</para>
+    /// 中文（源文）→ 英文 → <c>[missing:键]</c>。</para>
     /// <para>占位符：带 <c>args</c> 时按 <see cref="string.Format(IFormatProvider, string, object[])"/>
     /// 填 <c>{0}</c>、<c>{1}</c>；格式串不合法（例如文本里本来就是 <c>{name}</c> 这种命名占位）
     /// 时原样返回，不抛异常。</para>
