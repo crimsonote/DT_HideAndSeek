@@ -83,7 +83,7 @@
   <!-- 随插件发布的基础语言表（zh / en）。运行时从插件目录的 lang/ 读取；
        用户覆盖放在 BepInEx/config/HideAndSeek/lang/，custom 覆盖放在其 custom/ 子目录。 -->
   <ItemGroup>
-    <None Update="lang\**\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="lang\**\*.json" CopyToOutputDirectory="PreserveNewest" TargetPath="lang\HideAndSeek\%(Filename)%(Extension)" />
   </ItemGroup>
 
 </Project>

@@ -149,7 +149,7 @@ namespace HideAndSeek.Core
         private static IEnumerable<string> EnumerateFiles()
         {
             string configLang = Path.Combine(Paths.ConfigPath, "HideAndSeek", "lang");
-            string pluginLang = Path.Combine(PluginDirectory(), "lang");
+            string pluginLang = Path.Combine(PluginDirectory(), "lang", "HideAndSeek");
 
             // ① 插件自带的 <code>.json
             foreach (string path in SortedJson(pluginLang))
