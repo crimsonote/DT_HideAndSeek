@@ -184,6 +184,16 @@ foreach ($f in $cs) {
 if ($dead.Count -eq 0) { Ok "无死配置（每个 [ConfigField] 都至少被读一次）" }
 else { Warn ("疑似死配置（声明了但代码从不读）：" + ($dead -join ', ')) }
 
+# ── 8) 语言表：JSON 结构、重复键、空值、乱码、代码引用的键 ────────────
+# 语言文件是运行期才读的，键写错不会编译失败，只会静默显示 [missing:键]。
+$langCheck = Join-Path $root 'tools\check-language.ps1'
+if (Test-Path $langCheck) {
+    & $langCheck
+    if ($LASTEXITCODE -ne 0) { Fail "语言表检查未通过（见上方 [FAIL] 行）" }
+    else { Ok "语言表检查通过（tools\check-language.ps1）" }
+}
+else { Warn "缺少 tools\check-language.ps1，跳过语言表检查" }
+
 Write-Host ""
 if ($script:fail -eq 0) {
     Write-Host ("通过：" + $script:warn + " 个 WARN，0 个 FAIL") -ForegroundColor Green

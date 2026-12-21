@@ -417,6 +417,9 @@ namespace HideAndSeek.Features.Rule
         private static string CmdKey(CommandDef def, int playerId)
             => def.UsesPerPlayer ? playerId + ":" + def.Name : def.Name;
 
+        /// <summary>玩家编号；没有 PublicInfo 时返回 0（语言表会回退到房间 / 房主语言）。</summary>
+        private static int PlayerId(GamePlayer player) => player?.PublicInfo?.PlayerId ?? 0;
+
         // ══ 入口 ══════════════════════════════════════════════════════
 
         /// <summary>
@@ -634,6 +637,7 @@ namespace HideAndSeek.Features.Rule
         private static void Handle(GameRoom room, GamePlayer player, string name,
                                    string arg, int deviceId, CommandChannel channel, bool allowBlack)
         {
+            int playerId = PlayerId(player);
             var def = Resolve(name, channel, player, allowBlack);
 
             if (def == null)
@@ -643,7 +647,7 @@ namespace HideAndSeek.Features.Rule
                 // 黑方在发信机上敲错同样算"他自己在纠错"，也回提示。
                 if (channel == CommandChannel.Secret || allowBlack)
                     Reply(player, deviceId, channel,
-                        T("UnknownCommand", "name", name) + "\n" + BuildHelp(player, channel, allowBlack));
+                        T(playerId, "UnknownCommand", "name", name) + "\n" + BuildHelp(player, channel, allowBlack));
                 return;
             }
 
@@ -818,6 +822,7 @@ namespace HideAndSeek.Features.Rule
                                     CommandChannel channel, CommandDef def, string arg,
                                     bool allowBlack)
         {
+            int playerId = PlayerId(player);
             try
             {
                 if (!def.AllowOutsideSurvive
@@ -825,11 +830,11 @@ namespace HideAndSeek.Features.Rule
                 {
                     // 白方命令静默：非生存阶段客户端不处理这类消息，发了也是冗余。
                     if (!def.QuietWhenBlocked)
-                        Reply(player, deviceId, channel, TReg(def.BlockedText, def.Name, "PhaseBlocked"));
+                        Reply(player, deviceId, channel, TReg(playerId, def.BlockedText, def.Name, "PhaseBlocked"));
                     return;
                 }
 
-                int pid = player.PublicInfo?.PlayerId ?? 0;
+                int pid = playerId;
                 string key = CmdKey(def, pid);
 
                 // 记下"引擎写入之前"的冷却状态，供延迟结算型命令在失败时回滚
@@ -839,7 +844,7 @@ namespace HideAndSeek.Features.Rule
                 int used = Uses.TryGetValue(key, out int u) ? u : 0;
                 if (def.MaxUses > 0 && used >= def.MaxUses)
                 {
-                    Reply(player, deviceId, channel, TReg(def.UsesText, def.Name, "UsesExhausted", "name", def.Name, "n", def.MaxUses.ToString()));
+                    Reply(player, deviceId, channel, TReg(playerId, def.UsesText, def.Name, "UsesExhausted", "name", def.Name, "n", def.MaxUses.ToString()));
                     return;
                 }
 
@@ -850,7 +855,7 @@ namespace HideAndSeek.Features.Rule
                     && QuotaCount(QuotaIssued, def.Name, now, def.QuotaWindow) >= def.QuotaMax)
                 {
                     Reply(player, deviceId, channel,
-                        TReg(def.QuotaText, def.Name, "QuotaExhausted", "name", def.Name, "n", def.QuotaMax.ToString(),
+                        TReg(playerId, def.QuotaText, def.Name, "QuotaExhausted", "name", def.Name, "n", def.QuotaMax.ToString(),
                             "win", def.QuotaWindow.ToString("F0")));
                     return;
                 }
@@ -860,7 +865,7 @@ namespace HideAndSeek.Features.Rule
                     && QuotaCount(PerQuotaIssued, key, now, def.PerQuotaWindow) >= def.PerQuotaMax)
                 {
                     Reply(player, deviceId, channel,
-                        TReg(def.QuotaText, def.Name, "PerQuotaExhausted", "name", def.Name, "n", def.PerQuotaMax.ToString(),
+                        TReg(playerId, def.QuotaText, def.Name, "PerQuotaExhausted", "name", def.Name, "n", def.PerQuotaMax.ToString(),
                             "win", def.PerQuotaWindow.ToString("F0")));
                     return;
                 }
@@ -870,7 +875,7 @@ namespace HideAndSeek.Features.Rule
                     && now - roomLast < def.RoomCooldown)
                 {
                     Reply(player, deviceId, channel,
-                        TReg(def.RoomCdText, def.Name, "RoomCooldown",
+                        TReg(playerId, def.RoomCdText, def.Name, "RoomCooldown",
                             "name", def.Name,
                             "sec", (((int)(def.RoomCooldown - (now - roomLast))) + 1).ToString()));
                     return;
@@ -894,7 +899,7 @@ namespace HideAndSeek.Features.Rule
 
                     // 措辞按命令走：Texts 里写 `fish.Cooldown = …` 可单独定制，没写的回退通用模板。
                     Reply(player, deviceId, channel,
-                        TReg(def.CdText, def.Name, "Cooldown",
+                        TReg(playerId, def.CdText, def.Name, "Cooldown",
                             "name", def.Name,
                             "sec", (((int)(def.Cooldown - (now - last))) + 1).ToString()));
                     return;
@@ -903,7 +908,7 @@ namespace HideAndSeek.Features.Rule
                 if (!string.IsNullOrWhiteSpace(def.Condition)
                     && !RuleRewriteFeature.MatchesAll(def.Condition, room))
                 {
-                    Reply(player, deviceId, channel, TReg(null, def.Name, "ConditionFailed", "name", def.Name, "cond", def.Condition));
+                    Reply(player, deviceId, channel, TReg(playerId, null, def.Name, "ConditionFailed", "name", def.Name, "cond", def.Condition));
                     return;
                 }
 
@@ -932,12 +937,12 @@ namespace HideAndSeek.Features.Rule
                     RoomLastUse[def.Name] = now;
 
                 if (!special)
-                    Reply(player, deviceId, channel, T("Executed", "name", def.Name));
+                    Reply(player, deviceId, channel, T(playerId, "Executed", "name", def.Name));
             }
             catch (global::System.Exception ex)
             {
                 Plugin.Log.LogWarning($"[HS] 命令 /{def.Name} 执行失败 — {ex.Message}");
-                Reply(player, deviceId, channel, T("ExecFailed", "name", def.Name));
+                Reply(player, deviceId, channel, T(playerId, "ExecFailed", "name", def.Name));
             }
         }
 
@@ -950,6 +955,7 @@ namespace HideAndSeek.Features.Rule
                                       ref bool special,
                                       string key, float prevLast, bool hadLast, bool allowBlack)
         {
+            int playerId = PlayerId(player);
             switch (a.ToLowerInvariant())
             {
                 case "help":
@@ -998,7 +1004,7 @@ namespace HideAndSeek.Features.Rule
 
                 case "listplayers":
                     special = true;
-                    Reply(player, deviceId, channel, BuildPlayerList(room));
+                    Reply(player, deviceId, channel, BuildPlayerList(playerId, room));
                     return true;
 
                 case "teleport":
@@ -1009,7 +1015,7 @@ namespace HideAndSeek.Features.Rule
                         int.TryParse(arg, out wantPid);
                     if (!TeleportCommandFeature.Begin(room, player, wantPid, out string tpErr))
                     {
-                        Reply(player, deviceId, channel, T("TeleportFailed", "err", tpErr));
+                        Reply(player, deviceId, channel, T(playerId, "TeleportFailed", "err", tpErr));
                         return false;
                     }
                     return true;
@@ -1024,7 +1030,7 @@ namespace HideAndSeek.Features.Rule
                     int eq = a.IndexOf('=');
                     if (eq <= 0)
                     {
-                        Reply(player, deviceId, channel, T("BadAction", "a", a));
+                        Reply(player, deviceId, channel, T(playerId, "BadAction", "a", a));
                         return false;
                     }
 
@@ -1032,7 +1038,7 @@ namespace HideAndSeek.Features.Rule
                     string v = a.Substring(eq + 1).Trim();
                     if (!RuleRewriteFeature.SetValue(k, v))
                     {
-                        Reply(player, deviceId, channel, T("BadAction", "a", a));
+                        Reply(player, deviceId, channel, T(playerId, "BadAction", "a", a));
                         return false;
                     }
                     Plugin.Log.LogInfo($"[HS] 命令 /{def.Name}：{k} → {v}");
@@ -1441,10 +1447,15 @@ namespace HideAndSeek.Features.Rule
         }
 
         /// <summary>
-        /// 取一条文案。用户配置是**叠加**在内置默认之上的，所以删掉某行只会回到内置文案，
-        /// 不会让提示变成空白；把值留空才是"这条不发送"。
+        /// 取一条文案，三层来源：
+        ///   ① 用户在 <c>[Command] Texts</c> 里显式改过的值（与内置默认不同才算改过）；
+        ///   ② 语言表（<see cref="LanguageText"/>，按玩家语言，缺列自动回退英文 → 中文）；
+        ///   ③ 内置中文默认。
+        ///
+        /// ① 在最前是为了保留 Texts 的既有语义：删掉某行回到内置文案，把值留空才是"这条不发送"。
+        /// 旧 .cfg 里写满默认值，所以必须"与默认不同"才算用户定制，否则语言表永远轮不到。
         /// </summary>
-        private static string T(string key)
+        private static string T(int playerId, string key)
         {
             string raw = Texts?.Value ?? "";
             if (_texts == null || _textsFrom != raw)
@@ -1461,17 +1472,28 @@ namespace HideAndSeek.Features.Rule
                 _textsFrom = raw;
             }
 
-            return _texts.TryGetValue(key, out string value) ? value : "";
+            if (_texts.TryGetValue(key, out string user)
+                && (!_defaultTexts.TryGetValue(key, out string builtin)
+                    || !string.Equals(user, builtin, global::System.StringComparison.Ordinal)))
+            {
+                return user;
+            }
+
+            string localized = LanguageText.T(playerId, key);
+            if (!string.IsNullOrEmpty(localized) && !LanguageText.IsMissing(localized))
+                return localized;
+
+            return _texts.TryGetValue(key, out string fallback) ? fallback : "";
         }
 
-        private static string T(string key, string k1, string v1)
-            => T(key).Replace("{" + k1 + "}", v1 ?? "");
+        private static string T(int playerId, string key, string k1, string v1)
+            => T(playerId, key).Replace("{" + k1 + "}", v1 ?? "");
 
-        private static string T(string key, string k1, string v1, string k2, string v2)
-            => T(key, k1, v1).Replace("{" + k2 + "}", v2 ?? "");
+        private static string T(int playerId, string key, string k1, string v1, string k2, string v2)
+            => T(playerId, key, k1, v1).Replace("{" + k2 + "}", v2 ?? "");
 
-        private static string T(string key, string k1, string v1, string k2, string v2, string k3, string v3)
-            => T(key, k1, v1, k2, v2).Replace("{" + k3 + "}", v3 ?? "");
+        private static string T(int playerId, string key, string k1, string v1, string k2, string v2, string k3, string v3)
+            => T(playerId, key, k1, v1, k2, v2).Replace("{" + k3 + "}", v3 ?? "");
 
         /// <summary>
         /// 带**注册表措辞**的查找，三层优先级：
@@ -1483,13 +1505,13 @@ namespace HideAndSeek.Features.Rule
         /// 让措辞能和 <c>cd=</c>/<c>quota=</c> 一样写在命令那一行里，是因为措辞本身就是
         /// 这条命令定义的一部分；改一条命令的措辞不必去翻那张混着所有命令的大文本表。
         /// </summary>
-        private static string TReg(string registryText, string scope, string key, params string[] pairs)
+        private static string TReg(int playerId, string registryText, string scope, string key, params string[] pairs)
         {
             string text = registryText;
             if (string.IsNullOrEmpty(text) && !string.IsNullOrEmpty(scope))
-                text = T(scope + "." + key);
+                text = T(playerId, scope + "." + key);
             if (string.IsNullOrEmpty(text))
-                text = T(key);
+                text = T(playerId, key);
 
             for (int i = 0; i + 1 < pairs.Length; i += 2)
                 text = text.Replace("{" + pairs[i] + "}", pairs[i + 1] ?? "");
@@ -1506,11 +1528,11 @@ namespace HideAndSeek.Features.Rule
         /// 用法：在 Texts 里写一行 `<c>fish.QuotaExhausted = 鱼已经卖光了，{win} 秒后再来。</c>
         /// 即可单独定制；没写的命令继续用通用模板，行为不变。
         /// </summary>
-        private static string TScoped(string scope, string key, params string[] pairs)
+        private static string TScoped(int playerId, string scope, string key, params string[] pairs)
         {
-            string text = string.IsNullOrEmpty(scope) ? "" : T(scope + "." + key);
+            string text = string.IsNullOrEmpty(scope) ? "" : T(playerId, scope + "." + key);
             if (string.IsNullOrEmpty(text))
-                text = T(key);
+                text = T(playerId, key);
 
             for (int i = 0; i + 1 < pairs.Length; i += 2)
                 text = text.Replace("{" + pairs[i] + "}", pairs[i + 1] ?? "");
@@ -1521,9 +1543,9 @@ namespace HideAndSeek.Features.Rule
         /// 供同程序集内其它功能复用这张文案表（目前是 KeyLockFeature 的提灯文案）。
         /// 用法：<c>Text("LampTaken", "n", "2")</c>。
         /// </summary>
-        internal static string Text(string key, params string[] pairs)
+        internal static string Text(int playerId, string key, params string[] pairs)
         {
-            string text = T(key);
+            string text = T(playerId, key);
             if (pairs == null)
                 return text;
 
@@ -1552,10 +1574,10 @@ namespace HideAndSeek.Features.Rule
         /// 按动作而不是按命令名查：命令名可以被用户改（注册表里 brk→break、lck→lock），
         /// 改完若还按名字查表，帮助就会退化成"只有条件、没有说明"。
         /// </summary>
-        private static string Describe(CommandDef def)
+        private static string Describe(int playerId, CommandDef def)
         {
             string action = PrimaryAction(def.Action);
-            string template = string.IsNullOrEmpty(def.Desc) ? T("Desc_" + action) : def.Desc;
+            string template = string.IsNullOrEmpty(def.Desc) ? T(playerId, "Desc_" + action) : def.Desc;
             if (string.IsNullOrEmpty(template))
                 return null;                         // 没写说明 → 帮助里退回显示条件
 
@@ -1600,21 +1622,22 @@ namespace HideAndSeek.Features.Rule
         /// </summary>
         private static string BuildHelp(GamePlayer player, CommandChannel channel, bool allowBlack)
         {
+            int playerId = PlayerId(player);
             bool white = player.Color == EPlayerColor.White;
             bool black = player.Color == EPlayerColor.Black;
 
-            var sb = new global::System.Text.StringBuilder(T("HelpTitle"));
-            AppendGroup(sb, T("GroupAny"), CommandSide.Any, channel, allowBlack);
+            var sb = new global::System.Text.StringBuilder(T(playerId, "HelpTitle"));
+            AppendGroup(playerId, sb, T(playerId, "GroupAny"), CommandSide.Any, channel, allowBlack);
 
             if (white)
-                AppendGroup(sb, T("GroupWhite"), CommandSide.White, channel, allowBlack);
+                AppendGroup(playerId, sb, T(playerId, "GroupWhite"), CommandSide.White, channel, allowBlack);
             else if (black)
-                AppendGroup(sb, T("GroupBlack"), CommandSide.Black, channel, allowBlack);
+                AppendGroup(playerId, sb, T(playerId, "GroupBlack"), CommandSide.Black, channel, allowBlack);
 
             return sb.ToString();
         }
 
-        private static void AppendGroup(global::System.Text.StringBuilder sb, string title,
+        private static void AppendGroup(int playerId, global::System.Text.StringBuilder sb, string title,
                                         CommandSide side, CommandChannel channel, bool allowBlack)
         {
             var list = new List<CommandDef>();
@@ -1661,14 +1684,14 @@ namespace HideAndSeek.Features.Rule
             {
                 sb.Append("\n/").Append(def.Name);
 
-                string desc = Describe(def);          // 占位符已在 FillDesc 里填好
+                string desc = Describe(playerId, def);   // 占位符已在 FillDesc 里填好
                 if (desc != null)
                 {
                     sb.Append("  ").Append(desc);
                 }
                 else if (!string.IsNullOrWhiteSpace(def.Condition))
                 {
-                    sb.Append("  ").Append(T("HelpCondition", "cond", def.Condition));
+                    sb.Append("  ").Append(T(playerId, "HelpCondition", "cond", def.Condition));
                 }
             }
         }
@@ -1710,10 +1733,10 @@ namespace HideAndSeek.Features.Rule
         }
 
         /// <summary>列出全部玩家（ID + 昵称 + 状态），便于 /tp 指定目标。</summary>
-        private static string BuildPlayerList(GameRoom room)
+        private static string BuildPlayerList(int playerId, GameRoom room)
         {
             if (room?.Players == null)
-                return T("PlayerListEmpty");
+                return T(playerId, "PlayerListEmpty");
 
             // 一行并排两个：聊天框每行字符有限，而昵称假定不超过 12 字母 / 6 汉字，
             // 两个并排正好用满一行，条目多时能省一半行数。
@@ -1726,14 +1749,14 @@ namespace HideAndSeek.Features.Rule
                 var one = new global::System.Text.StringBuilder();
                 one.Append('#').Append(p.PublicInfo.PlayerId);
                 one.Append(' ').Append(p.Name ?? "?");
-                if (p.IsDummy) one.Append(T("TagDummy"));
-                if (p.IsSpectator) one.Append(T("TagSpectator"));
-                else if (!p.IsAlive) one.Append(T("TagDead"));
+                if (p.IsDummy) one.Append(T(playerId, "TagDummy"));
+                if (p.IsSpectator) one.Append(T(playerId, "TagSpectator"));
+                else if (!p.IsAlive) one.Append(T(playerId, "TagDead"));
 
                 items.Add(one.ToString());
             }
 
-            var sb = new global::System.Text.StringBuilder(T("PlayerListTitle"));
+            var sb = new global::System.Text.StringBuilder(T(playerId, "PlayerListTitle"));
             for (int i = 0; i < items.Count; i += 2)
             {
                 sb.Append('\n').Append(items[i]);
@@ -1747,6 +1770,7 @@ namespace HideAndSeek.Features.Rule
         /// <summary>黑学分：无参查看余额与等级，带方向则升级。方向用英文（vision/speed/task）。</summary>
         private static void HandleCredit(GamePlayer player, int deviceId, CommandChannel channel, string arg)
         {
+            int playerId = PlayerId(player);
             string dir = (arg ?? "").Trim().ToLowerInvariant();
 
             if (string.IsNullOrEmpty(dir))
@@ -1771,7 +1795,7 @@ namespace HideAndSeek.Features.Rule
                 case "t": case "task": case "任务":
                     idx = HideAndSeek.Features.Combat.KillUpgradeFeature.DirTask; break;
                 default:
-                    Reply(player, deviceId, channel, T("CreditUsage"));
+                    Reply(player, deviceId, channel, T(playerId, "CreditUsage"));
                     return;
             }
 
@@ -1782,16 +1806,17 @@ namespace HideAndSeek.Features.Rule
         /// <summary>以黑方为圆心锁住附近的门。返回是否真的锁到了门。</summary>
         private static bool LockNearby(GamePlayer player, int deviceId, CommandChannel channel)
         {
+            int playerId = PlayerId(player);
             float radius = LockDoorFeature.GetRadius();
             int count = LockDoorFeature.LockAround(player.PublicInfo?.Pos, radius, player);
 
             if (count == 0)
             {
-                Reply(player, deviceId, channel, T("LockNone"));
+                Reply(player, deviceId, channel, T(playerId, "LockNone"));
                 return false;
             }
 
-            Reply(player, deviceId, channel, T("LockDone", "n", count.ToString(), "radius", radius.ToString("F0")));
+            Reply(player, deviceId, channel, T(playerId, "LockDone", "n", count.ToString(), "radius", radius.ToString("F0")));
             return true;
         }
 
@@ -1823,17 +1848,18 @@ namespace HideAndSeek.Features.Rule
         private static bool DisconnectOne(GamePlayer player, int deviceId,
                                           CommandChannel channel, string arg)
         {
+            int playerId = PlayerId(player);
             int wantId = 0;
             if (!string.IsNullOrEmpty(arg) && !int.TryParse(arg, out wantId))
             {
-                Reply(player, deviceId, channel, T("DisconnectBadId"));
+                Reply(player, deviceId, channel, T(playerId, "DisconnectBadId"));
                 return false;
             }
 
             var manager = GameDeviceManager.Instance;
             if (manager?.Fuseboxes == null)
             {
-                Reply(player, deviceId, channel, T("DisconnectNoFuseboxes"));
+                Reply(player, deviceId, channel, T(playerId, "DisconnectNoFuseboxes"));
                 return false;
             }
 
@@ -1881,8 +1907,8 @@ namespace HideAndSeek.Features.Rule
             if (target == null)
             {
                 Reply(player, deviceId, channel, wantId > 0
-                    ? T("DisconnectNoSuchFuse", "id", wantId.ToString())
-                    : T("DisconnectNoFuseIdle"));
+                    ? T(playerId, "DisconnectNoSuchFuse", "id", wantId.ToString())
+                    : T(playerId, "DisconnectNoFuseIdle"));
                 return false;
             }
 
@@ -1893,7 +1919,7 @@ namespace HideAndSeek.Features.Rule
             if (_disconnectMethod == null)
             {
                 Plugin.Log.LogWarning("[HS] 命令：找不到 Fusebox.DisconnetCable。");
-                Reply(player, deviceId, channel, T("DisconnectUnavailable"));
+                Reply(player, deviceId, channel, T(playerId, "DisconnectUnavailable"));
                 return false;
             }
 
@@ -1909,6 +1935,7 @@ namespace HideAndSeek.Features.Rule
         /// </summary>
         private static bool DoRadar(GamePlayer player, int deviceId, CommandChannel channel, CommandDef def)
         {
+            int playerId = PlayerId(player);
             if (WhiteRadarFeature.DurationSeconds != null)
                 WhiteRadarFeature.DurationSeconds.Value = RadarDurationSeconds?.Value ?? 15;
             // 只对**打命令的人**生效：/rad 是每人独立次数的命令（UsesPerPlayer），
@@ -1919,7 +1946,7 @@ namespace HideAndSeek.Features.Rule
             string key = CmdKey(def, player.PublicInfo?.PlayerId ?? 0);
             int used = Uses.TryGetValue(key, out int u) ? u : 0;
 
-            Reply(player, deviceId, channel, T("RadarOn", "n", (used + 1).ToString(), "uses", def.MaxUses.ToString()));
+            Reply(player, deviceId, channel, T(playerId, "RadarOn", "n", (used + 1).ToString(), "uses", def.MaxUses.ToString()));
             // 不公告：/rad 的开启不对外播报
             return true;
         }
@@ -1932,7 +1959,8 @@ namespace HideAndSeek.Features.Rule
         /// </summary>
         private static bool DoStasis(GameRoom room, GamePlayer player, int deviceId, CommandChannel channel)
         {
-            if (!TrySpendProgress(StasisCostPercent?.Value ?? 5f, out string why))
+            int playerId = PlayerId(player);
+            if (!TrySpendProgress(playerId, StasisCostPercent?.Value ?? 5f, out string why))
             {
                 Reply(player, deviceId, channel, why);
                 return false;
@@ -1960,7 +1988,7 @@ namespace HideAndSeek.Features.Rule
             }
             Plugin.Log.LogInfo($"[HS] 命令：时停已施加（TheWorld {stasisMs}ms）。");
 
-            Reply(player, deviceId, channel, T("StasisDone", "sec", (StasisSeconds?.Value ?? 5).ToString()));
+            Reply(player, deviceId, channel, T(playerId, "StasisDone", "sec", (StasisSeconds?.Value ?? 5).ToString()));
             // 不公开：只有执行者自己知道（回执已发给他），避免向黑方暴露白方动用了消耗手段。
             return true;
         }
@@ -1968,17 +1996,18 @@ namespace HideAndSeek.Features.Rule
         /// <summary>/rep —— 消耗任务进度立即恢复供电（仅断电时可用）。</summary>
         private static bool DoRepair(GameRoom room, GamePlayer player, int deviceId, CommandChannel channel)
         {
+            int playerId = PlayerId(player);
             int broken = 0;
             try { broken = Server.Game.DeviceManager.Instance?.GetDisconnectFuseCount() ?? 0; }
             catch { }
 
             if (broken <= 0)
             {
-                Reply(player, deviceId, channel, T("RepairNoOutage"));
+                Reply(player, deviceId, channel, T(playerId, "RepairNoOutage"));
                 return false;
             }
 
-            if (!TrySpendProgress(RepairCostPercent?.Value ?? 10f, out string why))
+            if (!TrySpendProgress(playerId, RepairCostPercent?.Value ?? 10f, out string why))
             {
                 Reply(player, deviceId, channel, why);
                 return false;
@@ -2003,7 +2032,7 @@ namespace HideAndSeek.Features.Rule
                 Plugin.Log.LogWarning($"[HS] 命令：修电失败 — {ex.Message}");
             }
 
-            Reply(player, deviceId, channel, T("RepairDone", "n", fixedCount.ToString()));
+            Reply(player, deviceId, channel, T(playerId, "RepairDone", "n", fixedCount.ToString()));
             // 不公开：只有执行者自己知道（回执已发给他），避免向黑方暴露白方动用了消耗手段。
             return true;
         }
@@ -2149,6 +2178,7 @@ namespace HideAndSeek.Features.Rule
         /// </summary>
         private static bool HandleCodeInput(GamePlayer player, int deviceId, CommandChannel channel, string arg)
         {
+            int playerId = PlayerId(player);
             var s = _selfTest;
             if (s == null || player?.PublicInfo == null
                 || s.PlayerId != player.PublicInfo.PlayerId || !s.WaitingCode)
@@ -2167,7 +2197,7 @@ namespace HideAndSeek.Features.Rule
                 {
                     string area = s.AreaName ?? "原区域";
                     SelfTestClear();
-                    Reply(player, deviceId, channel, T("SelfTestWrongArea", "room", area));
+                    Reply(player, deviceId, channel, T(playerId, "SelfTestWrongArea", "room", area));
                     return true;
                 }
             }
@@ -2175,12 +2205,12 @@ namespace HideAndSeek.Features.Rule
             if (!int.TryParse((arg ?? "").Trim(), out int v) || v != s.Answer)
             {
                 SelfTestClear();
-                Reply(player, deviceId, channel, T("SelfTestBadCode"));
+                Reply(player, deviceId, channel, T(playerId, "SelfTestBadCode"));
                 return true;
             }
 
             int sec = RandomActivateSec();
-            Reply(player, deviceId, channel, T("SelfTestRunning", "sec", sec.ToString()));
+            Reply(player, deviceId, channel, T(playerId, "SelfTestRunning", "sec", sec.ToString()));
             GameRoom.Instance?.PushAfter(sec * 1000, delegate { SelfTestActivate(gen); });
             return true;
         }
@@ -2194,9 +2224,10 @@ namespace HideAndSeek.Features.Rule
         private static bool DoSelfTest(GameRoom room, GamePlayer player, int deviceId,
                                        CommandChannel channel, string arg)
         {
+            int playerId = PlayerId(player);
             if (!PowerSelfTestFeature.Armed)
             {
-                Reply(player, deviceId, channel, T("SelfTestUnavailable"));
+                Reply(player, deviceId, channel, T(playerId, "SelfTestUnavailable"));
                 return false;
             }
 
@@ -2219,7 +2250,7 @@ namespace HideAndSeek.Features.Rule
                 {
                     int left = (int)global::System.Math.Ceiling(cdLeft);
                     Reply(player, deviceId, channel,
-                        T("RoomCooldown", "name", "maint", "sec", left.ToString()));
+                        T(playerId, "RoomCooldown", "name", "maint", "sec", left.ToString()));
                     return true;
                 }
             }
@@ -2240,7 +2271,7 @@ namespace HideAndSeek.Features.Rule
                 if (geo && AreaRoomIdOf(player) != s0.AreaRoomId)
                 {
                     var owner = FindPlayerById(room, s0.PlayerId);
-                    string text = T("SelfTestBusyElsewhere")
+                    string text = T(playerId, "SelfTestBusyElsewhere")
                         .Replace("{room}", s0.AreaName ?? "其他区域")
                         .Replace("{name}", owner != null ? RoleNameOf(owner) : "其他操作者")
                         .Replace("{id}", s0.PlayerId.ToString());
@@ -2248,7 +2279,7 @@ namespace HideAndSeek.Features.Rule
                     return true;
                 }
 
-                Reply(player, deviceId, channel, T("SelfTestBusy"));
+                Reply(player, deviceId, channel, T(playerId, "SelfTestBusy"));
                 return true;
             }
 
@@ -2269,7 +2300,7 @@ namespace HideAndSeek.Features.Rule
             };
             _selfTest = session;
 
-            Reply(player, deviceId, channel, T("SelfTestRecv"));
+            Reply(player, deviceId, channel, T(playerId, "SelfTestRecv"));
 
             int verifyMs = (int)((PowerSelfTestFeature.VerifySec?.Value ?? 5f) * 1000f);
             int sgen = session.Gen;
@@ -2284,6 +2315,7 @@ namespace HideAndSeek.Features.Rule
             if (s == null || s.Gen != gen)
                 return;
 
+            int playerId = s.PlayerId;
             var room = GameRoom.Instance;
             var player = FindPlayerById(room, s.PlayerId);
             if (player == null)
@@ -2297,7 +2329,7 @@ namespace HideAndSeek.Features.Rule
                 int dev = s.DeviceId;
                 var ch = s.Channel;
                 SelfTestClear();
-                Reply(player, dev, ch, T("SelfTestDenied"));
+                Reply(player, dev, ch, T(playerId, "SelfTestDenied"));
                 return;
             }
 
@@ -2308,12 +2340,12 @@ namespace HideAndSeek.Features.Rule
             //   而这两句合起来是 4 行 ⇒ 切点落在第二句中间 ⇒ 客户端少渲染一条时
             //   **含算式的那半截整段消失**（实测连续踩两次）。
             //   间隔也不能太短：客户端对同一秒内刷出的多条消息只保留一条。
-            string line1 = T("SelfTestPrompt1")
+            string line1 = T(playerId, "SelfTestPrompt1")
                 .Replace("{name}", RoleNameOf(player))
                 .Replace("{id}", s.PlayerId.ToString())
                 .Replace("{room}", AreaNameOf(player));
 
-            string line2 = T("SelfTestPrompt2")
+            string line2 = T(playerId, "SelfTestPrompt2")
                 .Replace("{q}", question);
 
             Reply(player, s.DeviceId, s.Channel, line1);
@@ -2342,6 +2374,7 @@ namespace HideAndSeek.Features.Rule
             if (s == null || s.Gen != gen || !s.WaitingCode)
                 return;                                 // 已答对 / 已作废 ⇒ 不打扰
 
+            int playerId = s.PlayerId;
             int dev = s.DeviceId;
             var ch = s.Channel;
             int pid = s.PlayerId;
@@ -2349,7 +2382,7 @@ namespace HideAndSeek.Features.Rule
 
             var player = FindPlayerById(GameRoom.Instance, pid);
             if (player != null)
-                Reply(player, dev, ch, T("SelfTestExpired"));
+                Reply(player, dev, ch, T(playerId, "SelfTestExpired"));
         }
 
         /// <summary>阶段④：自检结束，按当前电力状态落地效果。</summary>
@@ -2359,6 +2392,7 @@ namespace HideAndSeek.Features.Rule
             if (s == null || s.Gen != gen)
                 return;
 
+            int playerId = s.PlayerId;
             int dev = s.DeviceId;
             var ch = s.Channel;
             int pid = s.PlayerId;
@@ -2378,13 +2412,13 @@ namespace HideAndSeek.Features.Rule
                 // 所以对外只说 1~3，不暴露真实数量（真实值进日志）。
                 int n = PowerSelfTestFeature.ApplyRestore();
                 int shown = global::System.Math.Min(3, global::System.Math.Max(1, n));
-                Reply(player, dev, ch, T("SelfTestRestored", "n", shown.ToString()));
+                Reply(player, dev, ch, T(playerId, "SelfTestRestored", "n", shown.ToString()));
             }
             else
             {
                 // 电力正常 ⇒ 电箱下线一段时间（已派发的收回，未派发的把那次派发顺延）
                 PowerSelfTestFeature.ApplyNormal();
-                Reply(player, dev, ch, T("SelfTestOk"));
+                Reply(player, dev, ch, T(playerId, "SelfTestOk"));
             }
 
             // ★ 全房共享冷却**从这里开始** —— 效果已经落地，才算"一次有效流程完成"。
@@ -2400,7 +2434,7 @@ namespace HideAndSeek.Features.Rule
         /// 按当前值算的话，进度 5/45 时 5% 只有 0.25，被下限抬到 1，扣完 5→4 在进度条上
         /// 根本看不出来，用户会认为"完全没扣"。
         /// </summary>
-        private static bool TrySpendProgress(float percent, out string why)
+        private static bool TrySpendProgress(int playerId, float percent, out string why)
         {
             why = null;
 
@@ -2414,7 +2448,7 @@ namespace HideAndSeek.Features.Rule
             var room = GameRoom.Instance;
             if (room == null || room.State != EGameState.Survive)
             {
-                why = T("SpendNotSurvive");
+                why = T(playerId, "SpendNotSurvive");
                 return false;
             }
 
@@ -2426,7 +2460,7 @@ namespace HideAndSeek.Features.Rule
             float goal;
             if (!MissionBridge.TryGoalPoint(out goal))
             {
-                why = T("SpendUnavailable");
+                why = T(playerId, "SpendUnavailable");
                 return false;
             }
 
@@ -2434,14 +2468,14 @@ namespace HideAndSeek.Features.Rule
             //    为 0 说明本局任务系统还没初始化 —— 这同样不该被说成"进度为 0"。
             if (goal <= 0f)
             {
-                why = T("SpendNotReady");
+                why = T(playerId, "SpendNotReady");
                 return false;
             }
 
             float cur;
             if (!MissionBridge.TryCurrentPoint(out cur))
             {
-                why = T("SpendUnavailable");
+                why = T(playerId, "SpendUnavailable");
                 return false;
             }
 
@@ -2455,7 +2489,7 @@ namespace HideAndSeek.Features.Rule
                 //     不必再靠界面猜"到底还有没有进度"。
                 BroadcastMissionPercent();
                 Plugin.Log.LogInfo($"[HS] 命令：任务进度已耗尽（{cur:F1}/{goal:F1}），已广播真值纠正客户端进度条。");
-                why = T("SpendNoProgressAt", "x", cur.ToString("F0"), "y", goal.ToString("F0"));
+                why = T(playerId, "SpendNoProgressAt", "x", cur.ToString("F0"), "y", goal.ToString("F0"));
                 return false;
             }
 
@@ -2467,14 +2501,14 @@ namespace HideAndSeek.Features.Rule
             if (cur < cost)
             {
                 Plugin.Log.LogWarning($"[HS] 命令：任务进度不足 — cur={cur:F2} cost={cost:F2} goal={goal:F2} 反射已熔断={MissionBridge.Failed}");
-                why = T("SpendInsufficient", "x", cur.ToString("F0"), "y", cost.ToString("F0"));
+                why = T(playerId, "SpendInsufficient", "x", cur.ToString("F0"), "y", cost.ToString("F0"));
                 return false;
             }
 
             if (!MissionBridge.SetCurrentPoint(cur - cost))
             {
                 Plugin.Log.LogWarning($"[HS] 命令：扣减任务进度失败（写 CurrentPoint 失败）— cur={cur:F2} cost={cost:F2} 反射已熔断={MissionBridge.Failed}");
-                why = T("SpendUnavailable");
+                why = T(playerId, "SpendUnavailable");
                 return false;
             }
 
@@ -2526,8 +2560,9 @@ namespace HideAndSeek.Features.Rule
         private static bool DoRefresh(GameRoom room, GamePlayer player, int deviceId, CommandChannel channel,
                                       string key, float prevLast, bool hadLast)
         {
+            int playerId = PlayerId(player);
             int delay = RefreshDelayMs?.Value ?? 5000;
-            Reply(player, deviceId, channel, T("RefreshPending"));
+            Reply(player, deviceId, channel, T(playerId, "RefreshPending"));
 
             if (delay <= 0)
                 return CompleteAsMission(player);      // 同步：如实上报结算结果
@@ -2546,6 +2581,7 @@ namespace HideAndSeek.Features.Rule
         private static void CompleteRefresh(GameRoom room, GamePlayer player, int deviceId, CommandChannel channel,
                                             string key, float prevLast, bool hadLast)
         {
+            int playerId = PlayerId(player);
             try
             {
                 if (room == null || player?.PublicInfo == null)
@@ -2561,12 +2597,12 @@ namespace HideAndSeek.Features.Rule
 
                 if (CompleteAsMission(player))
                 {
-                    Reply(player, deviceId, channel, T("RefreshDone"));
+                    Reply(player, deviceId, channel, T(playerId, "RefreshDone"));
                 }
                 else
                 {
                     RollbackRefreshCount(key, prevLast, hadLast);   // 结算本身失败
-                    Reply(player, deviceId, channel, T("RefreshFailed"));
+                    Reply(player, deviceId, channel, T(playerId, "RefreshFailed"));
                 }
             }
             catch (global::System.Exception ex)
@@ -2708,28 +2744,99 @@ namespace HideAndSeek.Features.Rule
             }
         }
 
-        /// <summary>按显示宽度把一个逻辑行切成不超过 MaxWidthPerLine 的若干行。</summary>
+        /// <summary>
+        /// 按显示宽度把一个逻辑行切成不超过 MaxWidthPerLine 的若干行。
+        /// 富文本标签按零宽处理；断在标签内部时给本行补闭合标签、下一行重新打开，
+        /// 否则颜色会漏到后续消息里。
+        /// </summary>
         private static List<string> WrapByWidth(string line)
         {
             var result = new List<string>();
             if (string.IsNullOrEmpty(line)) { result.Add(""); return result; }
 
             var sb = new global::System.Text.StringBuilder();
+            var open = new List<string>();
             int w = 0;
-            foreach (char c in line)
+            int i = 0;
+            while (i < line.Length)
             {
+                // 整段取一个标签：零宽，并跟踪开闭以便断行时配对。
+                if (line[i] == '<')
+                {
+                    int close = line.IndexOf('>', i + 1);
+                    if (close > i)
+                    {
+                        string tag = line.Substring(i, close - i + 1);
+                        if (IsRichTextTag(tag))
+                        {
+                            if (tag.StartsWith("</", global::System.StringComparison.Ordinal))
+                            {
+                                if (open.Count > 0)
+                                    open.RemoveAt(open.Count - 1);
+                            }
+                            else if (!tag.EndsWith("/>", global::System.StringComparison.Ordinal))
+                            {
+                                open.Add(tag);
+                            }
+
+                            sb.Append(tag);
+                            i = close + 1;
+                            continue;
+                        }
+                    }
+                }
+
+                char c = line[i];
                 int cw = c > 0x7F ? 2 : 1;
                 if (w + cw > MaxWidthPerLine && sb.Length > 0)
                 {
-                    result.Add(sb.ToString());
+                    result.Add(CloseRichText(sb, open));
                     sb.Clear();
                     w = 0;
+                    foreach (string tag in open)
+                        sb.Append(tag);
                 }
                 sb.Append(c);
                 w += cw;
+                i++;
             }
             if (sb.Length > 0) result.Add(sb.ToString());
             return result;
+        }
+
+        /// <summary>给本行补上未闭合的富文本闭合标签（倒序），返回整行文本。</summary>
+        private static string CloseRichText(global::System.Text.StringBuilder sb, List<string> open)
+        {
+            for (int i = open.Count - 1; i >= 0; i--)
+                sb.Append("</").Append(RichTextName(open[i])).Append('>');
+            return sb.ToString();
+        }
+
+        /// <summary>从 &lt;color=…&gt; / &lt;/color&gt; 取出标签名 color（小写）。</summary>
+        private static string RichTextName(string tag)
+        {
+            int start = tag.StartsWith("</", global::System.StringComparison.Ordinal) ? 2 : 1;
+            int end = start;
+            while (end < tag.Length && char.IsLetter(tag[end]))
+                end++;
+            return tag.Substring(start, end - start).ToLowerInvariant();
+        }
+
+        /// <summary>是否是常见的 TMP 富文本标签。普通尖括号内容照常计宽。</summary>
+        private static bool IsRichTextTag(string tag)
+        {
+            switch (RichTextName(tag))
+            {
+                case "color":
+                case "b":
+                case "i":
+                case "u":
+                case "s":
+                case "size":
+                    return true;
+                default:
+                    return false;
+            }
         }
     }
 }

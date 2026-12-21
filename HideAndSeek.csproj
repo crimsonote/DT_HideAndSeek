@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>netstandard2.1</TargetFramework>
@@ -66,6 +66,11 @@
       <HintPath>$(GameManaged)\Google.Protobuf.dll</HintPath>
       <Private>false</Private>
     </Reference>
+    <!-- 语言 JSON 解析（LangFile）。BepInEx 与游戏都自带，运行期由它们加载，不复制。 -->
+    <Reference Include="Newtonsoft.Json">
+      <HintPath>$(GameManaged)\Newtonsoft.Json.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
     <!-- Physics2D（视线遮挡判定用，Features/Skill/BearMapMarkFeature）在 UnityEngine.Physics2DModule 里：
          缺这个引用会报 CS0103「当前上下文中不存在名称 Physics2D」，与上面 CanvasGroup 是同一类问题。
          房主进程内有物理世界 —— 游戏服务端代码自己就在用 Physics2D.Raycast（ACS:31428 / :44571）。 -->
@@ -73,6 +78,12 @@
       <HintPath>$(GameManaged)\UnityEngine.Physics2DModule.dll</HintPath>
       <Private>false</Private>
     </Reference>
+  </ItemGroup>
+
+  <!-- 随插件发布的基础语言表（zh / en）。运行时从插件目录的 lang/ 读取；
+       用户覆盖放在 BepInEx/config/HideAndSeek/lang/，custom 覆盖放在其 custom/ 子目录。 -->
+  <ItemGroup>
+    <None Update="lang\**\*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

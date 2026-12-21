@@ -31,20 +31,22 @@ namespace HideAndSeek.Features.LanguageCommand
         /// <summary>聊天命令前缀。匹配不区分大小写，但必须是整词（/language 不算）。</summary>
         private const string CommandName = "/lang";
 
-        private const string Usage =
-            "用法：/lang、/lang <语言>、/lang set <玩家> <语言>；其余子命令请在 WebUI 控制台使用 /lang。";
+        /// <summary>用法回执：文案在语言表里，按玩家语言取。</summary>
+        private static string Usage(int playerId) => LanguageText.T(playerId, "lang.usage");
 
         /// <summary>把语言代码转成「显示名（代码）」；未登记时原样返回。</summary>
-        private static string Describe(string code)
+        private static string Describe(int playerId, string code)
         {
             var info = LanguageCodes.Find(code);
-            return info == null ? code : $"{info.Display}（{info.Code}）";
+            return info == null
+                ? code
+                : LanguageText.T(playerId, "lang.describe", info.Display, info.Code);
         }
 
         /// <summary>已登记语言的紧凑清单，每行最多 3 项，避免回执超过聊天框的 3 行上限。</summary>
-        private static string SupportedCodes()
+        private static string SupportedCodes(int playerId)
         {
-            var sb = new StringBuilder("可用语言：");
+            var sb = new StringBuilder(LanguageText.T(playerId, "lang.supported"));
             int perLine = 0;
             foreach (var info in LanguageCodes.All)
             {
@@ -54,7 +56,7 @@ namespace HideAndSeek.Features.LanguageCommand
                     perLine = 0;
                 }
                 if (perLine > 0)
-                    sb.Append('、');
+                    sb.Append(LanguageText.T(playerId, "lang.separator"));
 
                 sb.Append(info.Code).Append('=').Append(info.Display);
                 perLine++;

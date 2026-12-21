@@ -175,7 +175,7 @@ namespace HideAndSeek.Features.Rule
                     (dropped ? "（手上已有物品，已落在脚下）" : "") +
                     $"，now {now:F1}s。");
 
-                text = CommandFeature.Text("FishTaken");
+                text = CommandFeature.Text(pid, "FishTaken");
                 return true;
             }
             catch (global::System.Exception ex)

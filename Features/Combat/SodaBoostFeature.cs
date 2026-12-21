@@ -109,8 +109,8 @@ namespace HideAndSeek.Features.Combat
 
             // 回执只讲"命令的结果"：申领到了什么、怎么用。
             // "手上满所以掉地上了"不是命令结果，不进回执（日志里有）。
-            text = Text("SodaTaken")
-                 + "\n" + Text("SodaHowTo", "sec", sec.ToString("F0"), "mul", (mul * 100f).ToString("F0"));
+            text = Text(pid, "SodaTaken")
+                 + "\n" + Text(pid, "SodaHowTo", "sec", sec.ToString("F0"), "mul", (mul * 100f).ToString("F0"));
 
             Plugin.Log.LogInfo(
                 $"[HS] SodaBoost：玩家 #{pid} 申领了汽水 {id}" +
@@ -119,8 +119,8 @@ namespace HideAndSeek.Features.Combat
             return true;
         }
 
-        private static string Text(string key, params string[] pairs)
-            => HideAndSeek.Features.Rule.CommandFeature.Text(key, pairs);
+        private static string Text(int playerId, string key, params string[] pairs)
+            => HideAndSeek.Features.Rule.CommandFeature.Text(playerId, key, pairs);
 
         // ══ 喝了汽水 ════════════════════════════════════════════════════
 
