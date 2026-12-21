@@ -118,7 +118,9 @@ namespace HideAndSeek.Features.LanguageCommand
             if (IsWebUiOnlySubcommand(sub))
             {
                 // 与 DT_Tools 的聊天入口同一口径：聊天里只做最小集合，完整子命令在 WebUI。
-                Reply(player, type, deviceId, "请使用 WebUI 命令 /lang ...");
+                Reply(player, type, deviceId, LanguageText.T(PlayerId(player),
+                    "请使用 WebUI 命令 /lang ...",
+                    "Use the WebUI console for /lang ..."));
                 return;
             }
 
@@ -131,12 +133,16 @@ namespace HideAndSeek.Features.LanguageCommand
             var info = LanguageCodes.Find(parts[0]);
             if (info == null)
             {
-                Reply(player, type, deviceId, $"无法识别的语言「{parts[0]}」。\n{SupportedCodes()}");
+                Reply(player, type, deviceId, LanguageText.T(PlayerId(player),
+                    $"无法识别的语言「{parts[0]}」。\n{SupportedCodes()}",
+                    $"Unrecognized language \"{parts[0]}\". Use /lang help to see available languages."));
                 return;
             }
 
             LanguageBridge.Set(PlayerId(player), info.Code, LanguageBridge.SourceSelf);
-            Reply(player, type, deviceId, $"已把自己的语言设为 {info.Display}（{info.Code}）。");
+            Reply(player, type, deviceId, LanguageText.T(PlayerId(player),
+                $"已把自己的语言设为 {info.Display}（{info.Code}）。",
+                $"Your language is now {info.Display} ({info.Code})."));
         }
 
         /// <summary>处理 /lang set &lt;玩家&gt; &lt;语言&gt;。仅房主可用。</summary>
@@ -145,43 +151,59 @@ namespace HideAndSeek.Features.LanguageCommand
         {
             if (parts.Length < 3)
             {
-                Reply(player, type, deviceId, "用法：/lang set <玩家> <语言>");
+                Reply(player, type, deviceId, LanguageText.T(PlayerId(player),
+                    "用法：/lang set <玩家> <语言>",
+                    "Usage: /lang set <player> <language>"));
                 return;
             }
 
             if (!IsHostPlayer(room, player))
             {
-                Reply(player, type, deviceId, "只有房主可以调整他人的语言。");
+                Reply(player, type, deviceId, LanguageText.T(PlayerId(player),
+                    "只有房主可以调整他人的语言。",
+                    "Only the host can change other players' languages."));
                 return;
             }
 
             var target = FindPlayer(room, parts[1]);
             if (target == null)
             {
-                Reply(player, type, deviceId, $"找不到玩家「{parts[1]}」（可写玩家编号或名字）。");
+                Reply(player, type, deviceId, LanguageText.T(PlayerId(player),
+                    $"找不到玩家「{parts[1]}」（可写玩家编号或名字）。",
+                    $"Player \"{parts[1]}\" not found (use a player number or name)."));
                 return;
             }
 
             var info = LanguageCodes.Find(parts[2]);
             if (info == null)
             {
-                Reply(player, type, deviceId, $"无法识别的语言「{parts[2]}」。\n{SupportedCodes()}");
+                Reply(player, type, deviceId, LanguageText.T(PlayerId(player),
+                    $"无法识别的语言「{parts[2]}」。\n{SupportedCodes()}",
+                    $"Unrecognized language \"{parts[2]}\". Use /lang help to see available languages."));
                 return;
             }
 
             LanguageBridge.Set(PlayerId(target), info.Code, LanguageBridge.SourceManual);
-            Reply(player, type, deviceId,
-                $"已将 {target.Name}（#{PlayerId(target)}）的语言设为 {info.Display}（{info.Code}）。");
+            Reply(player, type, deviceId, LanguageText.T(PlayerId(player),
+                $"已将 {target.Name}（#{PlayerId(target)}）的语言设为 {info.Display}（{info.Code}）。",
+                $"Set {target.Name}'s (#{PlayerId(target)}) language to {info.Display} ({info.Code})."));
         }
 
         /// <summary>显示自己的语言与房间语言。</summary>
         private static void ShowStatus(GamePlayer player, EChatType type, int deviceId)
         {
-            string own = LanguageBridge.Get(PlayerId(player));
-            string ownText = string.IsNullOrEmpty(own) ? "未设置（跟随房间）" : Describe(own);
+            int playerId = PlayerId(player);
+            string own = LanguageBridge.Get(playerId);
+            string ownText = string.IsNullOrEmpty(own)
+                ? LanguageText.T(playerId, "未设置（跟随房间）", "not set (follows room)")
+                : Describe(own);
             string room = RoomLanguage;
-            string roomText = room == null ? "未知" : Describe(room);
-            Reply(player, type, deviceId, $"你的语言：{ownText}\n房间语言：{roomText}");
+            string roomText = room == null
+                ? LanguageText.T(playerId, "未知", "unknown")
+                : Describe(room);
+            Reply(player, type, deviceId, LanguageText.T(playerId,
+                $"你的语言：{ownText}\n房间语言：{roomText}",
+                $"Your language: {ownText}\nRoom language: {roomText}"));
         }
 
         /// <summary>聊天里不实现、只指路 WebUI 的子命令。</summary>
