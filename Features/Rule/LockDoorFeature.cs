@@ -1,5 +1,4 @@
 ﻿using System.Collections.Generic;
-using System.Reflection;
 using BepInEx.Configuration;
 using HarmonyLib;
 using Protocol;
@@ -21,8 +20,8 @@ namespace HideAndSeek.Features.Rule
     ///   而 Device.BroadcastState（:163469）发的是完整 DeviceInfo，客户端 Modify 会覆盖本地状态 ——
     ///   于是可以对该门**逐人**发送不同状态：白方收真实的 2，黑方收伪造的 1。
     ///
-    /// 副作用（有意保留）：TickDoor 每秒广播锁定进度，黑方每收到一次就会闪一下锁定视觉。
-    ///   这被当作"门确实被锁过"的提示接受，且不影响他按键。
+    /// 计时与自动解锁由本功能自己维护：0.2.x 删掉了原版 Door.TickDoor（它是旧版倒计时与
+    ///   自续 PushSurvivalJob 的唯一驱动），所以上锁时登记到期时刻，每秒 Tick 检查一次。
     ///
     /// 原版锁门的操作者是 Dark（Door.HandleEvent :162567 硬性要求），而本模块的 NoMasterMind
     /// 取消了黑幕分配 —— 这个命令正好补上缺口，故判定用 Black。
@@ -37,15 +36,64 @@ namespace HideAndSeek.Features.Rule
         [ConfigField(0.3f, "锁定半径 = 地图短边 × 此比例。0.25 ≈ 1/4 地图，0.33 ≈ 1/3。", Min = 0.05f, Max = 1f)]
         public static ConfigEntry<float> RadiusRatio;
 
-        [ConfigField(10, "锁定持续秒数（写入门自身的锁定总时长，由原版 TickDoor 计时解锁）。", Min = 1f, Max = 300f)]
+        [ConfigField(10, "锁定持续秒数（自管倒计时的时长；0.2.x 起不再依赖原版 TickDoor）。", Min = 1f, Max = 300f)]
         public static ConfigEntry<int> LockSeconds;
+
+        private const string Section = "LockDoor";
 
         /// <summary>当前处于锁定的门 ID。仅用于判断"要不要给黑方伪造状态"。</summary>
         private static readonly HashSet<int> LockedDoors = new HashSet<int>();
 
-        private static MethodInfo _tickDoor;
+        /// <summary>本功能自己上的锁的到期时刻（SurviveTime 秒，门 ID → 到期时刻）。</summary>
+        private static readonly Dictionary<int, int> UnlockAt = new Dictionary<int, int>();
+
+        /// <summary>每秒 Tick 的任务。同一时刻只排一个。</summary>
+        private static JobElem _tickJob;
 
         internal static int LockedCount => LockedDoors.Count;
+
+        /// <summary>
+        /// 锁门段是否生效。命令门禁（CommandFeature）与自管倒计时共用这一个判据，
+        /// 避免出现"命令可用但倒计时关"或反过来的组合。
+        ///
+        /// 两层判断：
+        ///   ① <see cref="Diagnostics.IsLoaded"/>：段开关只在启动时决定补丁挂不挂（AGENTS：段开关不热更新），
+        ///      所以"没挂载"就是彻底不可用，运行期打开配置也不能让命令生效。
+        ///   ② 配置的实时值：运行期把段关掉时 Tick 要能清理任务；开着但没挂载仍不可用（①先否决）。
+        /// </summary>
+        internal static bool Enabled
+        {
+            get
+            {
+                if (!Diagnostics.IsLoaded(Section))
+                    return false;
+                var entry = SectionEnabled;
+                return entry == null || entry.Value;
+            }
+        }
+
+        /// <summary>
+        /// 段级 Enabled 项。它由 PatchLoader 框架创建，不是本功能声明的配置字段，
+        /// 所以只能经 ConfigFile 反查（与 CommandFeature 的小工具同一做法）。
+        /// </summary>
+        private static ConfigEntry<bool> SectionEnabled
+        {
+            get
+            {
+                var any = RadiusRatio;
+                var file = any?.ConfigFile;
+                if (file == null)
+                    return null;
+
+                string section = any.Definition.Section;
+                foreach (var key in file.Keys)
+                {
+                    if (key.Section == section && key.Key == "Enabled")
+                        return file[key] as ConfigEntry<bool>;
+                }
+                return null;
+            }
+        }
 
         /// <summary>
         /// 这扇门是否处于本功能登记的锁定中。
@@ -70,6 +118,9 @@ namespace HideAndSeek.Features.Rule
         /// <summary>锁住以 center 为圆心、radius 内的所有门，返回锁住的数量。</summary>
         internal static int LockAround(PosInfo center, float radius, GamePlayer byPlayer)
         {
+            if (!Enabled)
+                return 0;
+
             if (center == null)
                 return 0;
 
@@ -78,6 +129,7 @@ namespace HideAndSeek.Features.Rule
                 return 0;
 
             int seconds = LockSeconds?.Value ?? 10;
+            int now = Now;
             float r2 = radius * radius;
             int count = 0;
 
@@ -107,6 +159,8 @@ namespace HideAndSeek.Features.Rule
                 // 提灯锁（KeyLockFeature）的剩余由它报过来；两把锁叠加导致"谁都开不了"
                 // 由下面的 DoorInteractHook / BroadcastStateHook 判断，与本段无关。
                 int existing = info.StateList[0] == 2 ? info.StateList[1] - info.StateList[2] : 0;
+                if (UnlockAt.TryGetValue(door.ID, out int mine) && mine - now > existing)
+                    existing = mine - now;
                 int lanternLeft = KeyLockFeature.RemainingSeconds(door.ID);
                 if (lanternLeft > existing)
                     existing = lanternLeft;
@@ -117,13 +171,24 @@ namespace HideAndSeek.Features.Rule
                     info.StateList[2] = 0;               // 已锁定进度归零
                     door.LockDoor();                     // State = 2（白方看到原生锁定）
 
-                    // LockDoor 不会启动计时，反射跑一次 TickDoor；它会自续 PushSurvivalJob
-                    if (_tickDoor == null)
-                        _tickDoor = AccessTools.Method(typeof(GameDoor), "TickDoor");
-                    _tickDoor?.Invoke(door, null);
+                    // 0.2.x 删掉了原版 Door.TickDoor（倒计时 + 自续 PushSurvivalJob），
+                    // 反射目标已不存在，所以计时改由本功能自己做：登记到期时刻，每秒 Tick。
+                    UnlockAt[door.ID] = now + seconds;
+                    EnsureTick();
                 }
                 else
                 {
+                    // 不接管不属于我们的锁；只有本门本来就有我们的登记时，才把到期时刻对齐到较长者。
+                    if (UnlockAt.ContainsKey(door.ID))
+                    {
+                        int until = now + existing;
+                        if (UnlockAt[door.ID] < until)
+                        {
+                            UnlockAt[door.ID] = until;
+                            EnsureTick();
+                        }
+                    }
+
                     Plugin.Log.LogInfo(
                         $"[HS] LockDoor：门 #{door.ID} 已有更长的锁（剩 {existing} 秒 ≥ 本次 {seconds} 秒），不覆盖。");
                 }
@@ -139,9 +204,124 @@ namespace HideAndSeek.Features.Rule
             return count;
         }
 
-        /// <summary>清空锁定登记（开局与进入侦探阶段调用）。门自身的 State 由原版 TickDoor 收尾。</summary>
+        private static int Now => TimeManager.Instance?.SurviveTime ?? 0;
+
+        /// <summary>排下一次 Tick。已有有效任务时不重复排。</summary>
+        private static void EnsureTick()
+        {
+            if (!Enabled)
+                return;
+            if (_tickJob != null && _tickJob.IsValid())
+                return;
+
+            var time = TimeManager.Instance;
+            if (time == null)
+                return;
+
+            _tickJob = time.PushSurvivalJob(1, Tick);
+        }
+
+        /// <summary>
+        /// 每秒检查本功能上的锁。第一行自校验阶段与门状态：
+        /// 非生存阶段只丢登记、不主动解锁（审判/大厅有自己的门重置）；
+        /// 门已不是锁定态时同样只丢登记，绝不重复解锁。
+        /// </summary>
+        private static void Tick()
+        {
+            _tickJob = null;
+
+            if (!Enabled)
+            {
+                // 段被关闭：Kill 任务 + 清登记，门保持当前状态，不做额外解锁。
+                ClearAll();
+                return;
+            }
+
+            var room = GameRoom.Instance;
+            if (room == null || room.State != EGameState.Survive)
+            {
+                ClearAll();
+                return;
+            }
+
+            int now = Now;
+            if (UnlockAt.Count > 0)
+            {
+                // 复制一份 key：解锁会触发 UnlockHook，它也会改这两个字典。
+                var ids = new List<int>(UnlockAt.Keys);
+                foreach (int id in ids)
+                {
+                    if (!UnlockAt.TryGetValue(id, out int until))
+                        continue;
+
+                    var door = FindDoor(id);
+                    if (door?.DeviceInfo?.StateList == null || door.DeviceInfo.StateList.Count == 0
+                        || door.DeviceInfo.StateList[0] != 2)
+                    {
+                        UnlockAt.Remove(id);
+                        LockedDoors.Remove(id);
+                        continue;
+                    }
+
+                    if (now < until)
+                    {
+                        SyncSlots(door, until - now);
+                        continue;
+                    }
+
+                    UnlockAt.Remove(id);
+                    LockedDoors.Remove(id);
+                    door.UnlockDoor();
+                    door.BroadcastState();
+                    Plugin.Log.LogInfo($"[HS] LockDoor：门 #{id} 的锁定到期，已自动解锁。");
+                }
+            }
+
+            if (UnlockAt.Count > 0)
+                EnsureTick();
+        }
+
+        /// <summary>把剩余秒数写回门的进度槽位（0.2.x 客户端已不显示它，只为兼容旧客户端与同门其它逻辑）。</summary>
+        private static void SyncSlots(GameDoor door, int left)
+        {
+            var list = door?.DeviceInfo?.StateList;
+            if (list == null || list.Count < 3 || list[1] <= 0)
+                return;
+            list[2] = left < list[1] ? list[1] - left : list[1];
+        }
+
+        /// <summary>按 ID 找门。迁移/销毁后旧引用可能失效，所以每秒按 ID 重查。</summary>
+        private static GameDoor FindDoor(int doorId)
+        {
+            var manager = GameDeviceManager.Instance;
+            if (manager?.Objects == null)
+                return null;
+            foreach (var device in manager.Objects)
+            {
+                if (device is GameDoor door && door.ID == doorId)
+                    return door;
+            }
+            return null;
+        }
+
+        /// <summary>Kill 计时任务并清到期登记。不动门的状态。</summary>
+        private static void ClearTimers()
+        {
+            if (_tickJob != null)
+            {
+                _tickJob.Kill();
+                _tickJob = null;
+            }
+            UnlockAt.Clear();
+        }
+
+        /// <summary>
+        /// 清空锁定登记与计时任务。开局、回大厅、进入侦探阶段调用；
+        /// Tick 发现段关闭或不在生存阶段时也调用。门自身的 State 由本功能 Tick 或阶段切换收尾。
+        /// </summary>
         internal static void ClearAll()
         {
+            ClearTimers();
             if (LockedDoors.Count > 0)
                 LockedDoors.Clear();
         }
@@ -197,8 +377,16 @@ namespace HideAndSeek.Features.Rule
             [HarmonyPostfix]
             private static void Postfix(GameDoor __instance)
             {
-                if (__instance != null)
-                    LockedDoors.Remove(__instance.ID);
+                if (__instance == null)
+                    return;
+
+                LockedDoors.Remove(__instance.ID);
+                UnlockAt.Remove(__instance.ID);
+                if (UnlockAt.Count == 0 && _tickJob != null)
+                {
+                    _tickJob.Kill();
+                    _tickJob = null;
+                }
             }
         }
 
@@ -242,6 +430,13 @@ namespace HideAndSeek.Features.Rule
         // ── ④ 生命周期 ────────────────────────────────────────────────
         [HarmonyPatch(typeof(GameRoom), "StartSurvive")]
         internal static class StartHook
+        {
+            [HarmonyPostfix]
+            private static void Postfix() => ClearAll();
+        }
+
+        [HarmonyPatch(typeof(GameRoom), "StartLobby")]
+        internal static class LobbyHook
         {
             [HarmonyPostfix]
             private static void Postfix() => ClearAll();

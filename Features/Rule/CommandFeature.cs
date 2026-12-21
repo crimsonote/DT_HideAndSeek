@@ -1806,6 +1806,15 @@ namespace HideAndSeek.Features.Rule
         /// <summary>以黑方为圆心锁住附近的门。返回是否真的锁到了门。</summary>
         private static bool LockNearby(GamePlayer player, int deviceId, CommandChannel channel)
         {
+            // 命令域与功能域是两套通道：段关闭时 PatchLoader 只跳过钩子挂载，
+            // 内置命令照样可执行。这里与自管倒计时共用 LockDoorFeature.Enabled 判据。
+            if (!LockDoorFeature.Enabled)
+            {
+                Reply(player, deviceId, channel,
+                    "锁门功能已关闭（[LockDoor].Enabled = false），未锁定任何门。");
+                return false;
+            }
+
             int playerId = PlayerId(player);
             float radius = LockDoorFeature.GetRadius();
             int count = LockDoorFeature.LockAround(player.PublicInfo?.Pos, radius, player);
