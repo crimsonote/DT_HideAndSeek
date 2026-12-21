@@ -2,8 +2,9 @@
   "version": 1,
   "language": "ru",
   "entries": {
-    "lang.usage": "Использование: /lang, /lang <язык>, /lang set <игрок> <язык>; остальные подкоманды выполняйте через /lang в консоли WebUI.",
-    "lang.webui_only": "Используйте команду WebUI: /lang ...",
+    "lang.usage": "Использование: /lang, /lang <язык>, /lang set <игрок> <язык>, /lang help",
+    "lang.help": "[Помощь /lang]\n/lang: показать свой язык и язык комнаты\n/lang <язык>: установить свой язык\n/lang set <игрок> <язык>: хост меняет язык другого игрока\n/lang help: показать эту справку",
+    "lang.unknown_subcommand": "Неизвестная подкоманда: {0}. См. /lang help.",
     "lang.unknown": "Неизвестный язык «{0}».\n{1}",
     "lang.self_set": "Ваш язык установлен: {0} ({1}).",
     "lang.set_usage": "Использование: /lang set <игрок> <язык>",

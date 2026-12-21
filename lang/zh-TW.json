@@ -2,8 +2,9 @@
   "version": 1,
   "language": "zh-TW",
   "entries": {
-    "lang.usage": "用法：/lang、/lang <語言>、/lang set <玩家> <語言>；其餘子指令請在 WebUI 控制台使用 /lang。",
-    "lang.webui_only": "請使用 WebUI 指令 /lang ...",
+    "lang.usage": "用法：/lang、/lang <語言>、/lang set <玩家> <語言>、/lang help",
+    "lang.help": "【/lang 說明】\n/lang：查看自己的語言與房間語言\n/lang <語言>：設定自己的語言\n/lang set <玩家> <語言>：房主調整他人的語言\n/lang help：顯示這份說明",
+    "lang.unknown_subcommand": "未知子命令：{0}。用法請見 /lang help。",
     "lang.unknown": "無法辨識的語言「{0}」。\n{1}",
     "lang.self_set": "已將自己的語言設為 {0}（{1}）。",
     "lang.set_usage": "用法：/lang set <玩家> <語言>",

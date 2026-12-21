@@ -2,8 +2,9 @@
   "version": 1,
   "language": "ja",
   "entries": {
-    "lang.usage": "使い方：/lang、/lang <言語>、/lang set <プレイヤー> <言語>。その他のサブコマンドは WebUI コンソールで /lang を使ってください。",
-    "lang.webui_only": "WebUI コンソールで /lang ... を使ってください。",
+    "lang.usage": "使い方：/lang、/lang <言語>、/lang set <プレイヤー> <言語>、/lang help",
+    "lang.help": "【/lang ヘルプ】\n/lang：自分の言語とルームの言語を表示\n/lang <言語>：自分の言語を設定\n/lang set <プレイヤー> <言語>：ホストが他のプレイヤーの言語を変更\n/lang help：このヘルプを表示",
+    "lang.unknown_subcommand": "不明なサブコマンド：{0}。使い方は /lang help を参照してください。",
     "lang.unknown": "認識できない言語「{0}」です。\n{1}",
     "lang.self_set": "自分の言語を {0}（{1}）に設定しました。",
     "lang.set_usage": "使い方：/lang set <プレイヤー> <言語>",

@@ -2,8 +2,9 @@
   "version": 1,
   "language": "es",
   "entries": {
-    "lang.usage": "Uso: /lang, /lang <idioma>, /lang set <jugador> <idioma>; para el resto de subcomandos usa /lang en la consola WebUI.",
-    "lang.webui_only": "Usa la consola WebUI para /lang ...",
+    "lang.usage": "Uso: /lang, /lang <idioma>, /lang set <jugador> <idioma>, /lang help",
+    "lang.help": "[Ayuda de /lang]\n/lang: ver tu idioma y el de la sala\n/lang <idioma>: establecer tu idioma\n/lang set <jugador> <idioma>: el anfitrión cambia el idioma de otro jugador\n/lang help: mostrar esta ayuda",
+    "lang.unknown_subcommand": "Subcomando desconocido: {0}. Consulta /lang help.",
     "lang.unknown": "Idioma no reconocido: «{0}».\n{1}",
     "lang.self_set": "Tu idioma ahora es {0} ({1}).",
     "lang.set_usage": "Uso: /lang set <jugador> <idioma>",

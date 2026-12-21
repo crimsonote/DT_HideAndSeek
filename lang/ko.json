@@ -2,8 +2,9 @@
   "version": 1,
   "language": "ko",
   "entries": {
-    "lang.usage": "사용법: /lang, /lang <언어>, /lang set <플레이어> <언어>; 나머지 하위 명령은 WebUI 콘솔에서 /lang을 사용하세요.",
-    "lang.webui_only": "WebUI 콘솔에서 /lang ... 명령을 사용하세요.",
+    "lang.usage": "사용법: /lang, /lang <언어>, /lang set <플레이어> <언어>, /lang help",
+    "lang.help": "【/lang 도움말】\n/lang: 내 언어와 방 언어 보기\n/lang <언어>: 내 언어 설정\n/lang set <플레이어> <언어>: 호스트가 다른 플레이어의 언어 변경\n/lang help: 이 도움말 보기",
+    "lang.unknown_subcommand": "알 수 없는 하위 명령: {0}. 사용법은 /lang help를 확인하세요.",
     "lang.unknown": "인식할 수 없는 언어 「{0}」입니다.\n{1}",
     "lang.self_set": "자신의 언어를 {0}({1})로 설정했습니다.",
     "lang.set_usage": "사용법: /lang set <플레이어> <언어>",

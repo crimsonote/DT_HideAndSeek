@@ -10,7 +10,8 @@
 #   乱码哨兵  —— 无 BOM / 编码错乱时中文会变成“鍋”“锛”这类典型乱码
 #   键存在    —— 代码里 LanguageText.T("键")（以及 CommandFeature 的本地 T 包装）
 #                引用的键必须在语言文件里存在，否则运行时只能显示 [missing:键]
-#   占位符    —— 同一个键的 {0} / {name} 在 zh / en 里必须一致，否则翻译会少参数
+#   键集      —— 每种语言的键必须完全一致，缺一个就会静默回退到别的语言
+#   占位符    —— 同一个键的 {0} / {name} 在所有语言里必须一致，否则翻译会少参数
 
 $ErrorActionPreference = 'Stop'
 
@@ -202,31 +203,54 @@ else {
     }
 }
 
-# ── 占位符一致性（zh ↔ en）──────────────────────────────────────────
+# ── 键集与占位符一致性（全部语言）────────────────────────────────────
+# 有一种语言缺键，玩家切到它就会静默回退到别的语言；占位符不一致则会显示 {0} 原文
+# 或抛 FormatException。两者都必须 FAIL，不能只 WARN。
 function Get-Placeholders([string] $text) {
     return @([regex]::Matches($text, '\{[^{}]+\}') | ForEach-Object { $_.Value } | Sort-Object -Unique)
 }
 
-if ($tables.ContainsKey('zh') -and $tables.ContainsKey('en')) {
-    $zh = $tables['zh']
-    $en = $tables['en']
-    $mismatch = 0
-    foreach ($k in $zh.Keys) {
-        if (-not $en.ContainsKey($k)) {
-            Warn ("en 缺键：" + $k)
-            continue
+if ($tables.Count -gt 0) {
+    $reference = if ($tables.ContainsKey('zh')) { 'zh' } else { @($tables.Keys | Sort-Object)[0] }
+    $refTable = $tables[$reference]
+
+    $keyFail = 0
+    $placeholderFail = 0
+
+    foreach ($language in @($tables.Keys | Sort-Object)) {
+        if ($language -eq $reference) { continue }
+        $table = $tables[$language]
+
+        foreach ($k in $refTable.Keys) {
+            if (-not $table.ContainsKey($k)) {
+                Fail ($language + " 缺键：" + $k + "（参照 " + $reference + "）")
+                $keyFail++
+            }
         }
-        $a = (Get-Placeholders $zh[$k]) -join ','
-        $b = (Get-Placeholders $en[$k]) -join ','
-        if ($a -ne $b) {
-            Fail ("占位符不一致 " + $k + "：zh=[" + $a + "] en=[" + $b + "]")
-            $mismatch++
+        foreach ($k in $table.Keys) {
+            if (-not $refTable.ContainsKey($k)) {
+                Fail ($language + " 多出键：" + $k + "（参照 " + $reference + " 没有）")
+                $keyFail++
+            }
+        }
+
+        foreach ($k in $refTable.Keys) {
+            if (-not $table.ContainsKey($k)) { continue }
+            $a = (Get-Placeholders $refTable[$k]) -join ','
+            $b = (Get-Placeholders $table[$k]) -join ','
+            if ($a -ne $b) {
+                Fail ("占位符不一致 " + $k + "：" + $reference + "=[" + $a + "] " + $language + "=[" + $b + "]")
+                $placeholderFail++
+            }
         }
     }
-    foreach ($k in $en.Keys) {
-        if (-not $zh.ContainsKey($k)) { Warn ("zh 缺键：" + $k) }
+
+    if ($keyFail -eq 0) {
+        Ok ("键集一致：" + $tables.Count + " 种语言都是 " + $refTable.Count + " 个键")
     }
-    if ($mismatch -eq 0) { Ok "占位符：zh / en 同名键的占位符一致" }
+    if ($placeholderFail -eq 0) {
+        Ok ("占位符：" + $tables.Count + " 种语言的同名键占位符一致")
+    }
 }
 
 # ── 汇总 ────────────────────────────────────────────────────────────

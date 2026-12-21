@@ -232,8 +232,9 @@ namespace HideAndSeek.Core
 
         private static readonly Dictionary<string, string> BuiltinZh = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["lang.usage"] = "用法：/lang、/lang <语言>、/lang set <玩家> <语言>；其余子命令请在 WebUI 控制台使用 /lang。",
-            ["lang.webui_only"] = "请使用 WebUI 命令 /lang ...",
+            ["lang.usage"] = "用法：/lang、/lang <语言>、/lang set <玩家> <语言>、/lang help",
+            ["lang.help"] = "【/lang 帮助】\n/lang：查看自己的语言与房间语言\n/lang <语言>：设置自己的语言\n/lang set <玩家> <语言>：房主调整他人的语言\n/lang help：显示这份帮助",
+            ["lang.unknown_subcommand"] = "未知子命令：{0}。用法见 /lang help。",
             ["lang.unknown"] = "无法识别的语言「{0}」。\n{1}",
             ["lang.self_set"] = "已把自己的语言设为 {0}（{1}）。",
             ["lang.set_usage"] = "用法：/lang set <玩家> <语言>",
@@ -250,8 +251,9 @@ namespace HideAndSeek.Core
 
         private static readonly Dictionary<string, string> BuiltinEn = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["lang.usage"] = "Usage: /lang, /lang <language>, /lang set <player> <language>; use the WebUI console for other subcommands.",
-            ["lang.webui_only"] = "Use the WebUI console for /lang ...",
+            ["lang.usage"] = "Usage: /lang, /lang <language>, /lang set <player> <language>, /lang help",
+            ["lang.help"] = "[/lang help]\n/lang: show your language and the room language\n/lang <language>: set your own language\n/lang set <player> <language>: host changes another player's language\n/lang help: show this help",
+            ["lang.unknown_subcommand"] = "Unknown subcommand: {0}. See /lang help for usage.",
             ["lang.unknown"] = "Unrecognized language \"{0}\".\n{1}",
             ["lang.self_set"] = "Your language is now {0} ({1}).",
             ["lang.set_usage"] = "Usage: /lang set <player> <language>",

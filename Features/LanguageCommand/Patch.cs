@@ -111,14 +111,16 @@ namespace HideAndSeek.Features.LanguageCommand
 
             if (sub == "help" || sub == "?")
             {
-                Reply(player, type, deviceId, Usage(PlayerId(player)));
+                Reply(player, type, deviceId, LanguageText.T(PlayerId(player), "lang.help"));
                 return;
             }
 
-            if (IsWebUiOnlySubcommand(sub))
+            // 聊天里没有实现的子命令（clear / list / room / reload / cd / hs …）：
+            // 不引导去 WebUI，直接报未知子命令并指向 /lang help。
+            if (IsUnsupportedSubcommand(sub))
             {
-                // 与 DT_Tools 的聊天入口同一口径：聊天里只做最小集合，完整子命令在 WebUI。
-                Reply(player, type, deviceId, LanguageText.T(PlayerId(player), "lang.webui_only"));
+                Reply(player, type, deviceId,
+                    LanguageText.T(PlayerId(player), "lang.unknown_subcommand", sub));
                 return;
             }
 
@@ -193,8 +195,8 @@ namespace HideAndSeek.Features.LanguageCommand
             Reply(player, type, deviceId, LanguageText.T(playerId, "lang.status", ownText, roomText));
         }
 
-        /// <summary>聊天里不实现、只指路 WebUI 的子命令。</summary>
-        private static bool IsWebUiOnlySubcommand(string sub)
+        /// <summary>聊天里没有实现的子命令（回执统一报未知并指向 /lang help）。</summary>
+        private static bool IsUnsupportedSubcommand(string sub)
         {
             switch (sub)
             {
