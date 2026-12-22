@@ -18,10 +18,11 @@ namespace HideAndSeek.Console
     ///      <c>WebConsole.ExecuteCommand(PendingRequest)</c> 已被删除，所以这里改写的是新入口：
     ///      命中本模块前缀时自行处理，把结果反射包成 DT_Tools <c>CommandResult</c> 作为返回值，
     ///      再 <c>return false</c> 跳过原流程（否则原版按"未知命令"记一条 Warning）。
-    ///   ② 列表 —— 直接重建 DT_Tools 命令表缓存 <c>DT_Tools.WebConsole.Api.CommandsApi._cachedJson</c>。
-    ///      DT_Tools <c>/api/commands</c> 只在**首次请求**时构建该缓存（旧版的
-    ///      <c>WebConsole.BuildCommandsJson</c> 已不存在）；本模块在自己的 Start 里
-    ///      （早于任何浏览器请求）用「DT_Tools 全部命令 + hs_*」把它一次写好。
+    ///   ② 列表 —— Prefix 挂 DT_Tools 的 <c>CommandsApi.HandleList(HttpListenerContext)</c>。
+    ///      DT_Tools 的 <c>/api/commands</c> 只在**首次请求**时生成 <c>_cachedJson</c>；本模块
+    ///      不再在启动期重建缓存，而是在请求到达前按需、幂等地把 hs_* **追加**到缓存末尾：
+    ///      缓存为空时先反射调用原 HandleList(null) 让 DT_Tools 自己生成，再只追加尚未出现的
+    ///      hs_*，保留 DT_Tools 与其它 Mod 已有的全部条目。
     ///
     /// 这是一个**可选**集成 —— 配置独立化之后，它是本插件唯一还与 DT_Tools 有关的地方（DT_Tools 对本模块是**可选依赖**：装了才谈集成，不装一切照旧）（配置侧只剩
     /// "把设置镜像到 DT_Tools CONFIG 页"这条便利路径，见 Core/DtBridge.cs）。之所以保留，是因为
@@ -40,8 +41,6 @@ namespace HideAndSeek.Console
         // ── DT_Tools v1.0.9.0 起的类型名。全部走反射，无编译期依赖。 ──
         private const string DtWebConsoleTypeName = "DT_Tools.WebConsole.WebConsole";
         private const string DtCommandsApiTypeName = "DT_Tools.WebConsole.Api.CommandsApi";
-        private const string DtCommandRegistryTypeName = "DT_Tools.Commands.CommandRegistry";
-        private const string DtCommandInterfaceName = "DT_Tools.Commands.ICommand";
         private const string DtCommandResultTypeName = "DT_Tools.Commands.CommandResult";
         private const string DtLogTypeName = "DT_Tools.Log";
 
@@ -92,47 +91,142 @@ namespace HideAndSeek.Console
             Plugin.Log.LogInfo("[HS] ConsoleBridge：未检测到 DT_Tools，hs_* 命令桥自动跳过（其余功能不受影响）。");
         }
 
-        /// <summary>
-        /// 补丁挂上之后，重建 DT_Tools 的命令表缓存。
-        ///
-        /// 为什么需要这一步：DT_Tools <c>CommandsApi.HandleList</c> 只在**首次请求**时生成
-        /// <c>_cachedJson</c>，而本插件的补丁要到**本插件的 Start** 才挂上。命令表本身是
-        /// 进程内恒定的（CommandRegistry 在它自己的 Awake 里就 Load 完了），所以在 Start 里
-        /// 用「DT_Tools 全部命令 + hs_*」把缓存一次写好即可 —— 此时浏览器尚未连上，不会覆盖有效内容。
-        /// </summary>
-        internal static void RefreshCommandList()
+        // ── ② 命令列表按需追加 ──────────────────────────────────────
+        /// <summary>hs_* 在 /api/commands JSON 里的精确哨兵；用于重复请求/重复注入的幂等判断。</summary>
+        private const string HsListSentinel = "\"name\":\"hs\"";
+
+        /// <summary>串行化 _cachedJson 的读改写，避免并发首请求重复追加或互相覆盖。</summary>
+        private static readonly object ListGate = new object();
+
+        /// <summary>当前线程是否已在本钩子触发 DT 生成缓存的反射调用内，防止重入递归。</summary>
+        [ThreadStatic]
+        private static bool _inListProbe;
+
+        private static FieldInfo _cachedJsonField;
+        private static MethodInfo _handleListMethod;
+        private static bool _tagsSupported;
+        private static bool _listWarned;
+
+        private static MethodBase CommandListTarget()
         {
-            try
+            var api = AccessTools.TypeByName(DtCommandsApiTypeName);
+            return api == null ? null : AccessTools.Method(api, "HandleList");
+        }
+
+        private static void WarnListOnce(string message)
+        {
+            if (_listWarned)
+                return;
+            _listWarned = true;
+            Plugin.Log.LogWarning(message);
+        }
+
+        /// <summary>
+        /// 挂 DT_Tools 的命令表请求口（<c>HandleList(HttpListenerContext)</c>）。
+        /// </summary>
+        /// <remarks>
+        /// 目标与 <c>_cachedJson</c> 字段在挂载时一次解析；结构不兼容只降级列表注入，不影响 <see cref="ExecuteHook"/>。
+        /// </remarks>
+        [HarmonyPatch]
+        internal static class CommandListHook
+        {
+            [HarmonyPrepare]
+            private static bool Prepare()
             {
-                // 命令桥是可选集成：段被关掉、或 DT_Tools 没装，都必须**整类**跳过而不是只跳过一半 ——
-                // 否则 hs_* 会出现在 DT_Tools 命令列表里，点了却没反应（ExecuteHook 没挂上）。
-                // 这两种情况都只记 INFO，不产生 WARNING/ERROR。
-                if (!Diagnostics.IsLoaded(Section))
-                {
-                    Plugin.Log.LogInfo($"[HS] ConsoleBridge：命令桥已关闭（[{Section}].Enabled = false），hs_* 不接入 DT_Tools 控制台。");
-                    return;
-                }
-
-                if (!UpstreamPresent)
-                {
-                    ReportUpstreamAbsent();
-                    return;
-                }
-
                 var api = AccessTools.TypeByName(DtCommandsApiTypeName);
-                var field = api == null ? null : AccessTools.Field(api, "_cachedJson");
-                if (field == null)
+                if (api == null)
+                    return false;   // DT_Tools 未安装：可选集成，静默跳过（未安装的 INFO 由 ExecuteHook 统一记）
+
+                _handleListMethod = AccessTools.Method(api, "HandleList");
+                _cachedJsonField = AccessTools.Field(api, "_cachedJson");
+                if (_handleListMethod == null || _cachedJsonField == null)
                 {
-                    Plugin.Log.LogWarning("[HS] ConsoleBridge：找不到 DT_Tools 命令表缓存 CommandsApi._cachedJson，hs_* 不会出现在命令列表（仍可执行）。");
-                    return;
+                    WarnListOnce(
+                        "[HS] ConsoleBridge：DT_Tools CommandsApi 结构不兼容（缺 HandleList 或 _cachedJson），" +
+                        "hs_* 不会出现在命令列表（仍可执行）。");
+                    return false;
                 }
 
-                field.SetValue(null, BuildCommandsJson());
-                Plugin.Log.LogInfo("[HS] ConsoleBridge：已重建 DT_Tools 命令表缓存，hs_* 现在应在列表与补全中可见。");
+                _tagsSupported = AccessTools.TypeByName(DtBridge.DtFeatureTagCatalogTypeName) != null;
+                return true;
             }
-            catch (Exception ex)
+
+            [HarmonyTargetMethod]
+            private static MethodBase TargetMethod() => CommandListTarget();
+
+            [HarmonyPrefix]
+            private static void Prefix()
             {
-                Plugin.Log.LogWarning($"[HS] ConsoleBridge：重建命令列表失败 — {ex.Message}");
+                if (!Diagnostics.IsLoaded(Section))
+                    return;
+                if (_inListProbe)
+                    return;   // 递归进入（下面反射触发 DT 生成缓存）：直接放行，不能再次取锁/注入
+
+                lock (ListGate)
+                {
+                    try
+                    {
+                        if (_cachedJsonField == null || _handleListMethod == null)
+                            return;
+
+                        string current = _cachedJsonField.GetValue(null) as string;
+                        if (string.IsNullOrEmpty(current))
+                        {
+                            _inListProbe = true;
+                            try
+                            {
+                                // 传 null 上下文：DT_Tools 先把缓存写好，随后写响应时才抛异常。
+                                _handleListMethod.Invoke(null, new object[] { null });
+                            }
+                            catch
+                            {
+                                // 空 ctx 写响应必然抛；缓存已在异常前生成，下面重新读取确认。
+                            }
+                            finally
+                            {
+                                _inListProbe = false;
+                            }
+
+                            current = _cachedJsonField.GetValue(null) as string;
+                        }
+
+                        if (string.IsNullOrEmpty(current))
+                        {
+                            WarnListOnce("[HS] ConsoleBridge：DT_Tools 命令表缓存生成失败，跳过 hs_* 列表注入（仍可执行）。");
+                            return;
+                        }
+
+                        if (current.IndexOf(HsListSentinel, StringComparison.Ordinal) >= 0)
+                            return;
+
+                        int end = current.LastIndexOf(']');
+                        if (end < 0)
+                        {
+                            WarnListOnce("[HS] ConsoleBridge：DT_Tools 命令表缓存不是 JSON 数组，跳过 hs_* 列表注入（仍可执行）。");
+                            return;
+                        }
+
+                        int probe = end - 1;
+                        while (probe >= 0 && char.IsWhiteSpace(current[probe]))
+                            probe--;
+                        bool first = probe < 0 || current[probe] == '[';
+
+                        var sb = new StringBuilder(current.Length + 1024);
+                        sb.Append(current, 0, end);
+                        foreach (var hs in HsCommands)
+                        {
+                            AppendCommand(sb, ref first, hs.Name, null, hs.Usage, hs.Description,
+                                _tagsSupported ? new[] { HsTagKey } : null, "HideAndSeek");
+                        }
+
+                        sb.Append(']');
+                        _cachedJsonField.SetValue(null, sb.ToString());
+                    }
+                    catch (Exception ex)
+                    {
+                        WarnListOnce($"[HS] ConsoleBridge：追加 hs_* 到 DT_Tools 命令表失败 — {ex.Message}");
+                    }
+                }
             }
         }
 
@@ -265,58 +359,7 @@ namespace HideAndSeek.Console
             }
         }
 
-        /// <summary>
-        /// 生成 <c>/api/commands</c> 用的完整 JSON 数组：DT_Tools 全部命令（形状与 DT_Tools HandleList
-        /// 完全一致）+ 本模块 hs_*。DT_Tools 命令元数据逐条经 ICommand 接口属性反射读取。
-        /// </summary>
-        private static string BuildCommandsJson()
-        {
-            var sb = new StringBuilder();
-            sb.Append('[');
-            bool first = true;
-
-            var registry = AccessTools.TypeByName(DtCommandRegistryTypeName);
-            var all = AccessTools.PropertyGetter(registry, "All")?.Invoke(null, null) as IEnumerable;
-            if (all != null)
-            {
-                var iface = AccessTools.TypeByName(DtCommandInterfaceName);
-                foreach (var command in all)
-                {
-                    if (command == null)
-                        continue;
-
-                    AppendCommand(
-                        sb, ref first,
-                        ReadMember(iface, command, "Name") as string,
-                        ReadMember(iface, command, "Aliases") as IEnumerable,
-                        ReadMember(iface, command, "Usage") as string,
-                        ReadMember(iface, command, "Description") as string,
-                        TagsToKeys(ReadMember(iface, command, "Tags")),
-                        ReadMember(iface, command, "Author") as string);
-                }
-            }
-
-            foreach (var hs in HsCommands)
-                AppendCommand(sb, ref first, hs.Name, null, hs.Usage, hs.Description,
-                    TagsSupported ? new[] { HsTagKey } : null, "HideAndSeek");
-
-            sb.Append(']');
-            return sb.ToString();
-        }
-
-        /// <summary>经接口属性读取成员：命令类若用显式接口实现，直接 GetProperty 在具体类上取不到。</summary>
-        private static object ReadMember(Type iface, object target, string member)
-        {
-            try
-            {
-                return iface?.GetProperty(member)?.GetValue(target);
-            }
-            catch
-            {
-                return null;
-            }
-        }
-
+        /// <summary>追加一条命令对象到 <c>/api/commands</c> JSON 数组（形状与 DT_Tools HandleList 一致）。</summary>
         private static void AppendCommand(
             StringBuilder sb, ref bool first,
             string name, IEnumerable aliases, string usage, string description, string[] tags, string author)
@@ -371,37 +414,6 @@ namespace HideAndSeek.Console
 
         /// <summary>hs_* 命令在命令表里挂的标签键（与 <see cref="DtBridge"/> 注入 DT_Tools 的那条同名）。</summary>
         private const string HsTagKey = "HideAndSeek";
-
-        /// <summary>DT_Tools 是否已到带 tags 的命令表（2.0.0.0 起）。</summary>
-        private static bool TagsSupported => AccessTools.TypeByName(DtBridge.DtFeatureTagCatalogTypeName) != null;
-
-        /// <summary>
-        /// 把 ICommand.Tags（FeatureTag 位标志）转成标签键数组。
-        /// </summary>
-        /// <remarks>
-        /// 上游 2.0 的 HandleList 用的就是 <c>FeatureTagCatalog.Names</c>，这里反射调同一个方法，
-        /// 保证两边输出的键名一致。旧版没有 tags 概念 ⇒ 返回 null，调用方据此不输出该字段。
-        /// </remarks>
-        /// <param name="tagValue">ICommand.Tags 的反射值，可能为 null（旧版接口没有该属性）。</param>
-        /// <returns>标签键数组；旧版返回 null，取不到时返回空数组。</returns>
-        private static string[] TagsToKeys(object tagValue)
-        {
-            if (!TagsSupported)
-                return null;
-            if (tagValue == null || !tagValue.GetType().IsEnum)
-                return new string[0];
-
-            try
-            {
-                var catalog = AccessTools.TypeByName(DtBridge.DtFeatureTagCatalogTypeName);
-                var names = AccessTools.Method(catalog, "Names", new[] { tagValue.GetType() });
-                return names?.Invoke(null, new[] { tagValue }) as string[] ?? new string[0];
-            }
-            catch
-            {
-                return new string[0];   // 取不到就当作"无标签"，不影响其它字段
-            }
-        }
 
         private static string Quote(string value)
         {

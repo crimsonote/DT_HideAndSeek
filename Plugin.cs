@@ -40,7 +40,7 @@ namespace HideAndSeek
 
         private void Start()
         {
-            // 只统计 Start 同步链本身（配置→装载→迁移→落盘→镜像→命令表），供 StartupProbe 对账。
+            // 只统计 Start 同步链本身（配置→装载→迁移→落盘→镜像），供 StartupProbe 对账。
             var startupWatch = System.Diagnostics.Stopwatch.StartNew();
 
             var config = HsConfigFile.Open();
@@ -83,10 +83,6 @@ namespace HideAndSeek
             // 装了 DT_Tools 就把这批条目镜像进它的 ConfigFile，使设置在它的 CONFIG 页里也能改。
             // 没装则只记一行 INFO，本模块独立运行。
             DtBridge.TryMirror(config, Logger);
-
-            // 补丁挂上后重建 DT_Tools 的命令列表缓存 —— 它的缓存是在**自己的 Awake** 里
-            // 生成的，早于本插件挂补丁；不刷新的话 hs_* 处于"能执行但不在列表/补全里"的状态。
-            HideAndSeek.Console.ConsoleBridge.RefreshCommandList();
 
             startupWatch.Stop();
 
