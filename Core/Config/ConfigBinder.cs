@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using BepInEx.Configuration;
@@ -14,6 +15,39 @@ namespace HideAndSeek.Core
     /// </summary>
     internal static class ConfigBinder
     {
+        private static readonly object BindMethodGate = new object();
+        private static readonly Dictionary<Type, MethodInfo> ClosedBindMethods = new Dictionary<Type, MethodInfo>();
+        private static MethodInfo _bindDefinition;
+
+        /// <summary>
+        /// 取 ConfigFile.Bind&lt;T&gt;(section, key, defaultValue, description) 的闭合方法。
+        /// 元数据在进程内不变：四参泛型定义只查一次，闭合结果按值类型缓存，
+        /// 避免每个配置字段各扫一遍 GetMethods + First。
+        /// </summary>
+        private static MethodInfo GetBindMethod(Type valueType)
+        {
+            lock (BindMethodGate)
+            {
+                if (ClosedBindMethods.TryGetValue(valueType, out var closed))
+                    return closed;
+
+                if (_bindDefinition == null)
+                {
+                    _bindDefinition = typeof(ConfigFile)
+                        .GetMethods(BindingFlags.Public | BindingFlags.Instance)
+                        .First(m =>
+                            m.Name == nameof(ConfigFile.Bind) &&
+                            m.IsGenericMethodDefinition &&
+                            m.GetParameters().Length == 4 &&
+                            m.GetParameters()[2].ParameterType.IsGenericParameter);
+                }
+
+                closed = _bindDefinition.MakeGenericMethod(valueType);
+                ClosedBindMethods[valueType] = closed;
+                return closed;
+            }
+        }
+
         public static void BindFields(ConfigFile config, Type featureType, string section)
         {
             if (config == null) throw new ArgumentNullException(nameof(config));
@@ -43,15 +77,7 @@ namespace HideAndSeek.Core
                 object defaultValue = CoerceDefault(attr.Default, valueType);
                 var description = BuildDescription(attr, valueType);
 
-                var bindMethod = typeof(ConfigFile)
-                    .GetMethods(BindingFlags.Public | BindingFlags.Instance)
-                    .First(m =>
-                        m.Name == nameof(ConfigFile.Bind) &&
-                        m.IsGenericMethodDefinition &&
-                        m.GetParameters().Length == 4 &&
-                        m.GetParameters()[2].ParameterType.IsGenericParameter);
-
-                var genericBind = bindMethod.MakeGenericMethod(valueType);
+                var genericBind = GetBindMethod(valueType);
                 object entry = genericBind.Invoke(config, new object[]
                 {
                     section,

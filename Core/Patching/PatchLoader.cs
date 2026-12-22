@@ -31,6 +31,8 @@ namespace HideAndSeek.Core
             public string Section;
             public string Description;
             public bool DefaultEnabled;
+            /// <summary>第一遍绑定返回的段级开关；第二遍直接复用，避免重复 Bind 与段评论构建。</summary>
+            public ConfigEntry<bool> EnabledEntry;
             public bool AlwaysMounted;
             public string Author;
             public FeatureSide Side;
@@ -42,10 +44,14 @@ namespace HideAndSeek.Core
             ManualLogSource log,
             IEnumerable<(string Section, Action BindSection)> extraSections = null)
         {
+            var totalWatch = global::System.Diagnostics.Stopwatch.StartNew();
+            var discoverWatch = global::System.Diagnostics.Stopwatch.StartNew();
             var features = DiscoverFeatures(typeof(PatchLoader).Assembly);
+            discoverWatch.Stop();
 
             // 先收集所有绑定动作，再按段名统一排序，
             // 保证同一段内 Enabled 先于子项写入 .cfg。
+            var bindWatch = global::System.Diagnostics.Stopwatch.StartNew();
             var sectionBindActions = new List<(string Section, Action Bind)>();
 
             foreach (var desc in features)
@@ -62,13 +68,14 @@ namespace HideAndSeek.Core
 
             foreach (var group in sectionBindActions.OrderBy(x => x.Section, StringComparer.Ordinal))
                 group.Bind();
+            bindWatch.Stop();
 
+            var mountWatch = global::System.Diagnostics.Stopwatch.StartNew();
             var result = new LoadResult();
 
             foreach (var desc in features.OrderBy(f => f.Section, StringComparer.Ordinal))
             {
-                var enabled = config.Bind(
-                    desc.Section, "Enabled", desc.DefaultEnabled, BuildSectionComment(desc));
+                var enabled = desc.EnabledEntry;
 
                 if (!enabled.Value && !desc.AlwaysMounted)
                 {
@@ -137,6 +144,12 @@ namespace HideAndSeek.Core
                 }
             }
 
+            mountWatch.Stop();
+            totalWatch.Stop();
+            log.LogInfo(
+                $"[HS] 补丁装载耗时：发现 {discoverWatch.ElapsedMilliseconds} ms，" +
+                $"绑定 {bindWatch.ElapsedMilliseconds} ms，挂载 {mountWatch.ElapsedMilliseconds} ms，" +
+                $"合计 {totalWatch.ElapsedMilliseconds} ms。");
             return result;
         }
 
@@ -186,7 +199,8 @@ namespace HideAndSeek.Core
 
         private static void BindFeatureSection(ConfigFile config, FeatureDesc desc)
         {
-            config.Bind(desc.Section, "Enabled", desc.DefaultEnabled, BuildSectionComment(desc));
+            desc.EnabledEntry = config.Bind(
+                desc.Section, "Enabled", desc.DefaultEnabled, BuildSectionComment(desc));
             ConfigBinder.BindFields(config, desc.Type, desc.Section);
         }
 

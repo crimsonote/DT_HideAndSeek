@@ -40,6 +40,9 @@ namespace HideAndSeek
 
         private void Start()
         {
+            // 只统计 Start 同步链本身（配置→装载→迁移→落盘→镜像→命令表），供 StartupProbe 对账。
+            var startupWatch = System.Diagnostics.Stopwatch.StartNew();
+
             var config = HsConfigFile.Open();
             HsConfig = config;
 
@@ -85,9 +88,12 @@ namespace HideAndSeek
             // 生成的，早于本插件挂补丁；不刷新的话 hs_* 处于"能执行但不在列表/补全里"的状态。
             HideAndSeek.Console.ConsoleBridge.RefreshCommandList();
 
+            startupWatch.Stop();
+
             Log.LogInfo(
                 $"[HS] HideAndSeek {Version} 加载完成（DT_Tools {(DtBridge.HasDtTools ? "已检测到" : "未检测到")}）：" +
                 $"启用 {result.EnabledCount}，跳过 {result.SkippedCount}，失败 {result.FailedCount}。" +
+                $"启动总耗时 {startupWatch.ElapsedMilliseconds} ms。" +
                 $"配置：{config.ConfigFilePath}。" +
                 $"捉迷藏模式当前 {(ModeRuntime.Active ? "开启" : "关闭")}（段 [{ModeRuntime.Section}].Enabled）。");
         }
