@@ -351,7 +351,7 @@ namespace HideAndSeek.Features.Skill
         /// 改写"小熊寿命"那一次排程。
         ///
         /// 判据 = 「回调目标是 SkillComponent + 方法名 ResetMarionette」，与
-        /// `CorpseReportFeature`（认 `action.Target is Corpse && name == "EndSurvival"`）**互斥**，
+        /// `CorpseReportFeature`（认 `action.Target is Corpse && name ∈ {AutoDiscover, EndSurvival}`）**互斥**，
         /// 所以两者都标 `[HarmonyPriority(Priority.Last)]` 也不会互相覆盖。
         ///
         /// 上游 DT_Tools 的 CorpseWaitFeature 也 Prefix 同一个方法、并在尸体构造期内无条件改写秒数；

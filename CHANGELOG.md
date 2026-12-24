@@ -6,6 +6,7 @@
 
 ## 未发布
 
+- fix(corpse-report): 适配 0.2.5 的自动调查排程 —— 原版构造函数从 `PushSurvivalJob(..., EndSurvival)` 改为 `AutoDiscover` 递归续排（`Corpse.cs:261` / `:487-496`），此前只认 `EndSurvival` 导致「自动调查改极大延迟」失效、50~70 秒后意外进入调查/裁判；现在两种回调名都识别，迁移路径（`EndSurvival`）仍在拦截范围内
 - feat(command): 发信机常规频道也可以使用黑方命令，`/help` 同时列出黑方命令 —— 0.2.0 删掉了发信机会话的秘密频道（`Handle_C_CHATDEVICE_MESSAGE` 变成空方法、无线电门禁又要求 `KnownBlackIds` 非空），黑方原本没有任何命令输入口；现在「来源是 DeviceChat 且发送者是黑方」时额外放行 `ch=secret` 命令，回执仍回发信机且只发本人
 - feat(broadcast): 有人阵亡时向除黑方外的所有人播一条原版「黑击杀了一名白。」横幅（窄横幅 + 刀音，`[Broadcast].KillBanner` 可关；黑方自己阵亡时不播）——原版这条只发给黑幕，本模式没有黑幕所以从来没人看到
 

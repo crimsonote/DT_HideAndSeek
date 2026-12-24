@@ -19,8 +19,9 @@ namespace HideAndSeek.Features.Rule
     ///
     /// 原版有四条通往调查阶段的路径。本功能拦住其中三条，手法一致 —— **都拦在"进审判的触发动作"
     /// 的入口**；第四条（限时归零）由 WhiteWinFeature 在判定点接管：
-    ///   ① 首具尸体出现后 50~70 秒自动进入 —— Server.Game.Corpse 构造函数（:168824）
-    ///        TimeManager.PushSurvivalJob(WaitDetectiveSecond, EndSurvival)
+    ///   ① 首具尸体出现后 50~70 秒自动进入 —— Server.Game.Corpse 构造函数。
+    ///      0.2.5 起构造排的是 TimeManager.PushSurvivalJob(WaitDetectiveSecond, AutoDiscover)
+    ///      （Corpse.cs:261），由 AutoDiscover 再按 StateList[5] 续排/收口（:487-496）；旧版直接排 EndSurvival。
     ///      拦在 PushSurvivalJob 入口把延迟改成极大值：保留原版代码路径不变，但实际不再触发。
     ///      注：StateList[5]（客户端显示的"预计发现时刻"）改不动 —— 尸体状态在构造函数内部
     ///      就已对外同步，Postfix 改的只是服务端之后没人再读的副本，客户端仍显示原版的 50~70 秒。
@@ -63,24 +64,22 @@ namespace HideAndSeek.Features.Rule
 
         /// <summary>
         /// 是否为"尸体自动进调查"的那次排程。
-        /// Corpse.EndSurvival 是 private，故用「回调目标类型 + 方法名」双重匹配，
-        /// 避免误伤 TimeManager 上其它 50~70 秒的生存任务。
+        /// Corpse.AutoDiscover / EndSurvival 都是 private，故用「回调目标类型 + 方法名」双重匹配，
+        /// 避免误伤 TimeManager 上其它 50~70 秒的生存任务。0.2.5 起构造函数排的是 AutoDiscover，
+        /// 迁移仍排 EndSurvival —— 两者都要识别。
         /// </summary>
         private static bool IsAutoDetectiveJob(Action action)
-            => action != null && action.Target is GameCorpse && action.Method.Name == "EndSurvival";
+            => action != null
+               && action.Target is GameCorpse
+               && (action.Method.Name == "AutoDiscover" || action.Method.Name == "EndSurvival");
 
         // ── 路径 ①：自动进入调查的排程时间 ──────────────────────────────
-        // 判据只用「回调目标是尸体 + 方法是 EndSurvival」，不按延迟秒数过滤。
+        // 判据只用「回调目标是尸体 + 方法是 AutoDiscover 或 EndSurvival」，不按延迟秒数过滤。
         //
-        // 全文件 60+ 个 PushSurvivalJob 调用点里，传 EndSurvival 的只有两处：
-        // Corpse 构造函数(:168824) 与 Corpse.OnMigrationResume(:169026) —— 两处都是要拦的。
-        // 而字面量落在 [50,70] 的另有两处（StartFuseboxSabotage :173511、ResetMarionette
-        // :177304，都是 60 秒），它们的目标类型不是 GameCorpse，已被 IsAutoDetectiveJob 挡掉。
-        //
-        // 所以区间过滤没有排除任何"不该拦的"，它的唯一净效果是**放过迁移分支**：
-        // OnMigrationResume 的延迟是 StateList[5] − SurviveTime，随迁移时机取值不定，
-        // 余量 >70 或 <50 时就穿过了区间 → 房主迁移后仍会自动报告进审判。
-        // 因此只保留 IsAutoDetectiveJob。
+        // 0.2.5 起 Corpse 构造函数(:261) 改排 AutoDiscover（方法组），AutoDiscover(:487-496)
+        // 会按 StateList[5] 再排自己，也可能直接 EndSurvival；OnMigrationResume(:483) 仍排 EndSurvival。
+        // 只认 EndSurvival 会漏掉 0.2.5 的自动调查入口：延迟没被改写，50~70 秒后照常进会议。
+        // 两种回调都在此命中；目标类型仍限定 GameCorpse，避免误伤其它 50~70 秒任务。
         [HarmonyPatch(typeof(TimeManager), nameof(TimeManager.PushSurvivalJob), new[] { typeof(int), typeof(Action) })]
         internal static class PushSurvivalJobHook
         {
