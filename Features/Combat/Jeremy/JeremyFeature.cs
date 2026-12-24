@@ -17,14 +17,13 @@ namespace HideAndSeek.Features.Combat
     /// ① 处决自爆 <c>[JeremyBurst]</c>：当且仅当「死者拥有柜子能力」且「DT 处决建筑是柜子」时，
     ///    在死亡点引发一次类矿山自爆：爆炸音效 + <c>EBuffType.Stun</c> 晕眩半径内所有人。
     ///    两个判据都取原版自己写下的标记，不自己记状态：
-    ///      · 处决建筑 —— <see cref="GamePlayer.DeathCabinet"/>。它由 DT 柜子处决
-    ///        <c>ExecuteCabinetTrick</c>（ACS-0.1.17a:178906）写入；池塘 / 神秘处决写的
-    ///        是另外两组字段（<c>DeathPondStageId</c> :178962 / <c>DeathOccultStageId</c>），
-    ///        所以「DeathCabinet 非空」恰好等价于「这次 DT 走的是柜子」。
+    ///      · 处决建筑 —— <c>PendingKill.TrickType</c>（0.2.5 起取代原 5 个死亡字段）。
+    ///        DT 柜子处决在 <c>UseDeadlyTrick</c> 写 <c>TrickType = CabinetTrick</c>，
+    ///        池塘 / 法阵写的是 PondTrick / OccultTrick，0.2.5 的 OnDeadMurder 也按它分发藏尸。
     ///      · 能力 —— <c>EBuffType.QuantumLeap</c>（服务端给 MindControl 持有者挂 3600 秒；
     ///        Soi 偷到能力也会带着它）。**不认 CharacterId**，角色 ID 只用于显示。
-    ///    挂 <c>OnDeadMurder</c> 的 **Prefix**：原版在该方法体会读并**当场清空**
-    ///    <c>DeathCabinet</c>（:178375-178378），Postfix 读不到。
+    ///    挂 <c>OnDeadMurder</c> 的 **Prefix**：0.2.5 原版在该方法体按 PendingKill.TrickType 分发藏尸，
+    ///    Prefix 在进入方法体前读取即可。
     ///    打断分析：DT 柜子处决链路 ExecuteCabinetTrick → StartDeadlyTrickCommon
     ///    → PushAfter(1767ms) → OnDead → OnDeadMurder，到达钩子时演出已放完、尸体已建立；
     ///    凶手的挥刀早在 <c>OnDamaged</c> 的 400ms 回调里一次性结算完且原版只给它发包与
@@ -149,8 +148,8 @@ namespace HideAndSeek.Features.Combat
         /// 钉 <c>Priority.First</c>：DT_Tools 新版也 hook 了 <c>OnDeadMurder</c> 的
         /// Prefix（check-upstream-overlap 实测），按 AGENTS.md 第 9 条必须显式定序。
         /// 取向往「最先结算」：本钩子纯读标记 + 发广播包，与上游互不读写；
-        /// 而清空 <c>DeathCabinet</c> 的只有**原版方法体**，所以无论上游那个 Prefix
-        /// 是否 return false，我们都能读到标记。
+        /// 0.2.5 的 <c>PendingKill</c> 在进入 OnDeadMurder 前已写入，方法体内只读取不清空，
+        /// 所以无论上游那个 Prefix 是否 return false，我们都能读到标记。
         /// </summary>
         [HarmonyPatch(typeof(GamePlayer), "OnDeadMurder")]
         [HarmonyPriority(Priority.First)]
@@ -167,8 +166,8 @@ namespace HideAndSeek.Features.Combat
                 if (__instance?.PublicInfo == null)
                     return;
 
-                // 判据一：处决建筑是柜子（原版写下的标记，这一刻还未被清空）
-                if (__instance.DeathCabinet == null)
+                // 判据一：处决建筑是柜子（0.2.5 起由原版记在 PendingKill.TrickType，入口尚未清空）
+                if (__instance.PendingKill == null || __instance.PendingKill.TrickType != EDeadlyTrickType.CabinetTrick)
                     return;
 
                 // 判据二：死者是 Jeremy
