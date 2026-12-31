@@ -99,9 +99,29 @@ namespace HideAndSeek.Features.Combat
 
                 try
                 {
-                    // 与 ItemGrant.Give 不同：这里强制把提灯放进 Hand 槽（若手上有别的物品会按原版
-                    // InsertInven 的语义丢到脚下），保证黑方开局确实手持提灯；Weapon 槽不动。
-                    var lantern = ItemManager.Instance?.CreateAndInsertInven(player, dataId);
+                    var manager = ItemManager.Instance;
+                    if (manager == null)
+                    {
+                        Plugin.Log.LogWarning($"[HS] BlackLantern：ItemManager 不可用，无法给黑方 #{pid} 发放提灯。");
+                        return;
+                    }
+
+                    // 方案 1：手空 → 正常拿到手里；手上有别的物品 → 提灯掉在脚下，不抢原物品。
+                    // Weapon 槽里的刀始终不动。
+                    GameItem lantern;
+                    bool dropped = false;
+                    if (player.HandItemObjectId != -1)
+                    {
+                        int before = manager.Items.Count;
+                        manager.CreateAndDropItem(dataId, player.PublicInfo.Pos.Clone());
+                        lantern = manager.Items.Count > before ? manager.Items[before] : null;
+                        dropped = true;
+                    }
+                    else
+                    {
+                        lantern = manager.CreateAndInsertInven(player, dataId);
+                    }
+
                     if (lantern?.Info == null)
                     {
                         Plugin.Log.LogWarning($"[HS] BlackLantern：给黑方 #{pid} 发放提灯失败。");
@@ -116,7 +136,8 @@ namespace HideAndSeek.Features.Combat
                     };
                     LanternOfOwner[pid] = objectId;
                     Plugin.Log.LogInfo(
-                        $"[HS] BlackLantern：黑方 #{pid} 获得特殊提灯 item={dataId} object={objectId}（黑刀 object={knifeObjectId}）。");
+                        $"[HS] BlackLantern：黑方 #{pid} 获得特殊提灯 item={dataId} object={objectId}（黑刀 object={knifeObjectId}）" +
+                        (dropped ? "；手上有物品，提灯已掉在脚下。" : "。"));
                 }
                 catch (global::System.Exception ex)
                 {
