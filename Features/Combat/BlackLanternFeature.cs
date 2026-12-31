@@ -17,7 +17,7 @@ namespace HideAndSeek.Features.Combat
     /// 这里把提灯放进 Hand 槽，不会挤掉 Weapon 槽的刀；客户端的 ItemLight 按
     /// PublicInfo.HandItemId 判断提灯，所以原版光照对所有客户端生效，不需要客户端补丁。
     ///
-    /// 可选的 OwnerBound：只对这里发出的“特殊提灯”按物品 objectId 追踪——
+    /// 可选的 BindToBlack（发放的提灯是否绑定黑方）：只对这里发出的“特殊提灯”按物品 objectId 追踪——
     ///   1) 黑方丢下后，其他人 AcquireItem 被拒绝，只有所有者能捡回；
     ///   2) 掉落期间提灯的 ItemHolder 位置跟随黑刀（黑方当前 Weapon；刀被丢下/被捡走时
     ///      按刀自身的掉落物或持有者位置）。其他人自己的普通提灯不在追踪表里，完全不受影响。
@@ -34,9 +34,10 @@ namespace HideAndSeek.Features.Combat
         public static ConfigEntry<int> ItemId;
 
         [ConfigField(true,
-            "黑方丢下的特殊提灯仅所有者可拾取，且掉落物位置跟随黑刀（刀在手里跟随黑方，刀掉落则跟随刀的掉落物）。" +
-            "关闭后丢弃即普通掉落物；只影响本功能发出的特殊提灯，不影响其他人的普通提灯。")]
-        public static ConfigEntry<bool> OwnerBound;
+            "发放的提灯是否绑定黑方。开启：黑方丢下的特殊提灯仅本人可拾取，且掉落物位置跟随黑刀" +
+            "（刀在手里跟随黑方，刀掉落则跟随刀的掉落物）。关闭：丢弃后为普通掉落物，任何人可拾取，也不跟随。" +
+            "只影响本功能发出的特殊提灯，不影响其他人的普通提灯。")]
+        public static ConfigEntry<bool> BindToBlack;
 
         private sealed class LanternState
         {
@@ -54,7 +55,7 @@ namespace HideAndSeek.Features.Combat
         private static bool Enabled()
             => !ModeRuntime.Bypass && ItemId != null;
 
-        private static bool Bound => OwnerBound == null || OwnerBound.Value;
+        private static bool Bound => BindToBlack == null || BindToBlack.Value;
 
         [HarmonyPatch(typeof(GameRoom), "StartSurvive")]
         internal static class RoundResetHook
