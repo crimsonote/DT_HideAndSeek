@@ -59,9 +59,6 @@ namespace HideAndSeek.Features.Combat
             Min = 0f, Max = 200f)]
         public static ConfigEntry<float> TaskBonusPerLevel;
 
-        [ConfigField(false, "允许 /cre t（任务门槛）升级方向。默认关闭：黑方不能抬高白方获胜所需的最低任务进度。")]
-        public static ConfigEntry<bool> AllowTaskUpgrade;
-
         [ConfigField(true, "每次升级向全场发系统告示（同时进入发信机记录）。")]
         public static ConfigEntry<bool> AnnounceUpgrade;
 
@@ -151,13 +148,6 @@ namespace HideAndSeek.Features.Combat
                 message = "未知升级方向（vision / speed / task）";
                 return false;
             }
-            // 任务门槛方向默认禁用：它直接抬高白方获胜所需的最低任务进度，
-            // 属于"黑方最低任务上限升级方向"。保留配置，需要时可在 .cfg 里打开。
-            if (dir == DirTask && !(AllowTaskUpgrade?.Value ?? false))
-            {
-                message = "任务门槛升级方向已禁用（[KillUpgrade].AllowTaskUpgrade = false）";
-                return false;
-            }
             if (Levels[dir] >= maxLevel)
             {
                 message = $"{DirName(dir)} 已达到上限 {maxLevel} 级";
@@ -215,11 +205,10 @@ namespace HideAndSeek.Features.Combat
                 k.Append((tB * i).ToString("F0"));
             }
 
-            bool taskOn = AllowTaskUpgrade?.Value ?? false;
             return $"学分 {_credits:F0} 每级{cost:F0}\n" +
                    $"视野x {v}  速度 {s}\n" +
-                   (taskOn ? $"任务量 {k}\n" : "任务量 已禁用\n") +
-                   (taskOn ? "用法 /cre v|s|t" : "用法 /cre v|s");
+                   $"任务量 {k}\n" +
+                   "用法 /cre v|s|t";
         }
         /// <summary>升级后让所有黑方立刻按新倍率重算移速（否则客户端不更新）。</summary>
         private static void RefreshBlackSpeed(GameRoom room)
@@ -304,13 +293,9 @@ namespace HideAndSeek.Features.Combat
               .Append(" x").Append(vK.ToString("F1"));
             sb.Append(" 移速s ").Append(Levels[DirSpeed]).Append('/').Append(max)
               .Append(" +").Append(sB.ToString("F1"));
-            sb.Append('\n');
-            if (AllowTaskUpgrade?.Value ?? false)
-                sb.Append("任务t ").Append(Levels[DirTask]).Append('/').Append(max)
-                  .Append(" +").Append(tB.ToString("F0"))
-                  .Append("  用法 /cre v|s|t");
-            else
-                sb.Append("任务t 已禁用  用法 /cre v|s");
+            sb.Append('\n').Append("任务t ").Append(Levels[DirTask]).Append('/').Append(max)
+              .Append(" +").Append(tB.ToString("F0"))
+              .Append("  用法 /cre v|s|t");
             return sb.ToString();
         }
 
