@@ -1,4 +1,5 @@
-﻿using System.Reflection;
+﻿using System.Linq;
+using System.Reflection;
 using BepInEx.Configuration;
 using HarmonyLib;
 using Protocol;
@@ -193,7 +194,7 @@ namespace HideAndSeek.Features.Rule
                 player.Session.Send(new S_STOP_CONTROL());
 
             room.AlertMessageAllPlayers(ESystemMessageType.CompleteClass);
-            room.Broadcast(new S_ENDING_CAMERA { IsEnd = true });
+            room.Broadcast(BuildEndingCamera(room, isEnd: true));
 
             room.PushAfter(13700, delegate
             {
@@ -203,8 +204,35 @@ namespace HideAndSeek.Features.Rule
                     return;
 
                 room.ChangeGameState(EGameState.TotalResult);
-                room.Broadcast(new S_ENDING_CAMERA { IsEnd = false });
+                room.Broadcast(BuildEndingCamera(room, isEnd: false));
             });
+        }
+
+        /// <summary>
+        /// 0.2.6 起 S_ENDING_CAMERA 多了 BlackIds / MastermindId 两个字段，客户端收到
+        /// IsEnd=true 后会交给 SchoolElevator.PlayGraduation(BlackIds, MastermindId)。
+        /// 这里按原版 MissionManager.ClearAllMission 的口径填充：存活黑方按 PlayerId 升序加入
+        /// BlackIds，存活暗方 id 写入 MastermindId；IsEnd=false 不需要这些字段。
+        /// </summary>
+        private static S_ENDING_CAMERA BuildEndingCamera(GameRoom room, bool isEnd)
+        {
+            S_ENDING_CAMERA pkt = new S_ENDING_CAMERA { IsEnd = isEnd };
+            if (!isEnd || room?.Players == null)
+                return pkt;
+
+            foreach (GamePlayer player in room.Players
+                         .Where(p => p != null && !p.IsSpectator)
+                         .OrderBy(p => p.PublicInfo?.PlayerId ?? 0))
+            {
+                if (player.PublicInfo == null || !player.IsAlive)
+                    continue;
+
+                if (player.Color == EPlayerColor.Black)
+                    pkt.BlackIds.Add(player.PublicInfo.PlayerId);
+                else if (player.Color == EPlayerColor.Dark)
+                    pkt.MastermindId = player.PublicInfo.PlayerId;
+            }
+            return pkt;
         }
 
         /// <summary>
