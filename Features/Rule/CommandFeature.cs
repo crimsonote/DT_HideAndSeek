@@ -541,20 +541,21 @@ namespace HideAndSeek.Features.Rule
                         return true;
                     }
 
-                    // 发信机常规频道（DeviceChat）对黑方额外放行「密聊频道」的命令。
+                    // 发信机常规频道（DeviceChat）与 0.2.6 的新聊天栏（NormalChat）对黑方额外放行「密聊频道」的命令。
                     //
                     // 为什么需要：0.2.0 把 EChatType.SecretChat 改成了黑↔黑幕无线电，客户端
                     // UI_MastermindRadio 的门禁要求 (Black‖Dark) && KnownBlackIds.Count > 0，
                     // 而 NoMasterMindFeature 让 MasterMind 为 null ⇒ 原版永不发 S_NOTIFY_BLACK
                     // ⇒ 连黑方自己也进不了无线电 ⇒ 密聊命令没有任何输入口
                     // （0.2.0:112978 / 0.2.0:228542-228562）。
-                    // 发信机弹窗仍在（UI_ChatDevicePopup），且它走的是 C_CHAT_MESSAGE{DeviceChat}，
-                    // 所以让黑方在那里敲 /brk 等价于原来的密聊命令。
+                    // 0.2.6 的新聊天栏走 NormalChat；发信机在断电/黑灯下打不开，所以 NormalChat 也必须
+                    // 放行黑方命令，否则黑方没有任何命令输入口。DeviceChat 仍保留以兼容旧输入口。
                     //
                     // 只对 Black 放行：白方 blackCommands 恒 false，解析不到黑方命令；
                     // 即便解析到，SideAllows 的 CommandSide.Black 还会再挡一层。
                     bool blackCommands = channel == CommandChannel.Secret
-                                         || (fromDevice && player.Color == EPlayerColor.Black);
+                                         || (player.Color == EPlayerColor.Black
+                                             && (fromDevice || msg.Type == EChatType.NormalChat));
 
                     var room = GameRoom.Instance;
                     if (room == null)
@@ -2684,18 +2685,23 @@ namespace HideAndSeek.Features.Rule
             else
                 type = deviceId > 0 ? EChatType.DeviceChat : EChatType.NormalChat;
 
-            // 先按宽度折行，再按 3 行分段 —— 否则一行过长会被客户端自动折行，
-            // 实际渲染行数超出 3 行，超出部分直接被截掉。
+            // 先按宽度折行。0.2.6 的场聊气泡对同一发送者会顶掉上一条，所以走 NormalChat 的回执
+            // （以及所有黑方命令回执）必须合并为一条；旧的发信机/密聊仍可按 3 行分段。
             var wrapped = new List<string>();
             foreach (var raw in text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
                 wrapped.AddRange(WrapByWidth(raw));
 
-            // ★ 段与段之间**必须留间隔**：同一帧连发多条 `S_CHAT_MESSAGE` 时，
-            //   客户端只保留一条（`DefaultTexts` 里那句"多条消息一次性刷出、前面的会被顶掉"
-            //   说的就是这个坑）。
-            //   实测踩过：自检的授权码提示折行后是 4 行 ⇒ 拆成 2 条 ⇒ **第 2 条（含算式）被顶掉**，
-            //   玩家永远看不到"该算什么"，只能去照抄文案里的格式占位（于是必然报"授权码错误"）。
-            //   第 1 条立即发（保持回执的即时感），其余按间隔排出去。
+            // 新聊天栏的 NormalChat 回执（包括黑方在黑灯下用聊天栏敲命令）只发一条：
+            // FieldChatBubbles 同一玩家同一时刻只保留一条气泡，拆成多条只会剩最后一条。
+            // 黑方命令无论来源频道都按用户口径保持单条；白方在发信机上的旧回执仍可分段。
+            bool singleMessage = type == EChatType.NormalChat || player.Color == EPlayerColor.Black;
+            if (singleMessage)
+            {
+                SendChat(player, type, deviceId, string.Join("\n", wrapped));
+                return;
+            }
+
+            // 发信机/密聊的旧回执：每段最多 3 行，段间立即发出（ReplyChunkGapMs = 0）。
             int delayMs = 0;
             for (int start = 0; start < wrapped.Count; start += MaxLinesPerMessage)
             {
