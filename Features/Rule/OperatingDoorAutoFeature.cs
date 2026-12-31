@@ -90,20 +90,54 @@ namespace HideAndSeek.Features.Rule
                     for (int j = 0; j < dm.OperatingDoorList.Count; j++)
                     {
                         GameDoor door = dm.OperatingDoorList[j];
-                        var doorPos = door?.DeviceInfo?.Pos ?? door?.DoorData?.Pos;
-                        if (doorPos == null)
+                        if (!IsNearDoor(door, pos, r2))
                             continue;
 
-                        float dx = pos.X - doorPos.X;
-                        float dy = pos.Y - doorPos.Y;
-                        if (dx * dx + dy * dy <= r2)
-                        {
-                            Trigger(dm, lever, player, door);
-                            return;
-                        }
+                        Trigger(dm, lever, player, door);
+                        return;
                     }
                 }
             }
+        }
+
+        /// <summary>
+        /// 按门的实际位置点（DoorData.Positions）判断是否靠近，而不是只看 DeviceInfo.Pos。
+        /// DoorMachine（上面的手术室门）的 DeviceInfo.Pos 与实际交互点相差约 365 单位，
+        /// 只看中心点会让默认 224 半径漏掉它。
+        /// </summary>
+        private static bool IsNearDoor(GameDoor door, PosInfo pos, float r2)
+        {
+            if (door == null || pos == null)
+                return false;
+
+            var data = door.DoorData;
+            if (data != null)
+            {
+                var points = data.Positions;
+                if (points != null)
+                {
+                    for (int i = 0; i < points.Count; i++)
+                    {
+                        if (Within(pos, points[i], r2))
+                            return true;
+                    }
+                }
+
+                if (Within(pos, data.Pos, r2))
+                    return true;
+            }
+
+            return Within(pos, door.DeviceInfo?.Pos, r2);
+        }
+
+        private static bool Within(PosInfo a, PosInfo b, float r2)
+        {
+            if (a == null || b == null)
+                return false;
+
+            float dx = a.X - b.X;
+            float dy = a.Y - b.Y;
+            return dx * dx + dy * dy <= r2;
         }
 
         private static GameLever FindReadyLever(GameDeviceManager dm)
