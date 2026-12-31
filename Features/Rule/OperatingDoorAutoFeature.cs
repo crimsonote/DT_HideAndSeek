@@ -25,7 +25,7 @@ namespace HideAndSeek.Features.Rule
         side: FeatureSide.Host)]
     internal static class OperatingDoorAutoFeature
     {
-        [ConfigField(224f, "触发距离（游戏单位）：黑方与任一手术室门的距离不超过该值时自动开门。",
+        [ConfigField(224f, "触发距离（游戏单位）：黑方到手术室门碰撞矩形（DoorData.Collider）的最短距离不超过该值时自动开门；在矩形内距离为 0。",
             Min = 20f, Max = 1000f)]
         public static ConfigEntry<float> Radius;
 
@@ -101,9 +101,10 @@ namespace HideAndSeek.Features.Rule
         }
 
         /// <summary>
-        /// 按门的实际位置点（DoorData.Positions）判断是否靠近，而不是只看 DeviceInfo.Pos。
+        /// 优先按门的碰撞矩形（DoorData.Collider）做点到 AABB 的最短距离判定；矩形内距离为 0。
+        /// 没有碰撞矩形时退回 DoorData.Positions / DeviceInfo.Pos。
         /// DoorMachine（上面的手术室门）的 DeviceInfo.Pos 与实际交互点相差约 365 单位，
-        /// 只看中心点会让默认 224 半径漏掉它。
+        /// 只看中心点会让默认 224 半径漏掉它；矩形判定按整个门体算距离。
         /// </summary>
         private static bool IsNearDoor(GameDoor door, PosInfo pos, float r2)
         {
@@ -113,6 +114,21 @@ namespace HideAndSeek.Features.Rule
             var data = door.DoorData;
             if (data != null)
             {
+                var collider = data.Collider;
+                if (collider?.Pos != null && collider.Size != null
+                    && collider.Size.X > 0f && collider.Size.Y > 0f && data.Pos != null)
+                {
+                    RectInfo worldRect = Util.CalcRectInfo(data.Pos, collider);
+                    float halfW = worldRect.Size.X * 0.5f;
+                    float halfH = worldRect.Size.Y * 0.5f;
+                    float rdx = global::System.Math.Abs(pos.X - worldRect.Pos.X) - halfW;
+                    float rdy = global::System.Math.Abs(pos.Y - worldRect.Pos.Y) - halfH;
+                    if (rdx < 0f) rdx = 0f;
+                    if (rdy < 0f) rdy = 0f;
+                    if (rdx * rdx + rdy * rdy <= r2)
+                        return true;
+                }
+
                 var points = data.Positions;
                 if (points != null)
                 {
