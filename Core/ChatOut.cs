@@ -43,6 +43,39 @@ namespace HideAndSeek.Core
         };
 
         /// <summary>
+        /// 收件人自己作为发送者的场聊提醒（0.2.6 起）。
+        ///
+        /// 客户端 FieldChatBubbles 按 PlayerId 在本地 Players / MyPlayer 中查找发送者；
+        /// PlayerId=0 不会出气泡。逐人填收件人自己的 id，就能让每名玩家在自己头上看到
+        /// 同一条提醒，且 FieldChatBubbles.Apply 因发送者==MyPlayer 不做隔墙/暗处遮罩。
+        /// 必须 Session.Send 逐人发送，不能 room.Broadcast（那会把同一个 PlayerId 发给所有人）。
+        /// </summary>
+        internal static S_CHAT_MESSAGE SelfNotice(GamePlayer player, string text) => new S_CHAT_MESSAGE
+        {
+            Type = EChatType.NormalChat,
+            DeviceId = 0,
+            Text = text,
+            PlayerId = player?.PublicInfo?.PlayerId ?? 0,
+            Time = (int)(TimeManager.Instance?.SurviveTime ?? 0f),
+            IsDead = false
+        };
+
+        /// <summary>把一条场聊提醒逐人发给房内所有有会话的玩家；客户端自行决定该玩家当前能否显示气泡。</summary>
+        internal static void SendSelfNoticeToAll(GameRoom room, string text)
+        {
+            if (room?.Players == null || string.IsNullOrEmpty(text))
+                return;
+
+            foreach (GamePlayer player in room.Players)
+            {
+                if (player?.Session == null || player.PublicInfo == null)
+                    continue;
+
+                player.Session.Send(SelfNotice(player, text));
+            }
+        }
+
+        /// <summary>
         /// 给**某一个玩家**发普通聊天（进他的聊天栏）。发信人是他自己，所以带上他的 PlayerId；
         /// `IsDead = false` 表示这条不是死亡播报（原版据此走不同显示）。
         ///

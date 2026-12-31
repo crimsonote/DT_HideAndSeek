@@ -15,13 +15,12 @@ namespace HideAndSeek.Features.Broadcast
     /// <summary>
     /// 播报：进房规则介绍、开局身份提示、死亡通告、拿刀通告。文本全部可在 .cfg 里改。
     ///
-    /// 通道（⚠️ 0.2.0 起语义已变，见 `docs/浮泡与聊天通道-0.2.0.md`）：
-    ///   - 房主自造 S_CHAT_MESSAGE{Type = SecretChat} 承载所有自定义文案。0.1.x 里它渲染成
-    ///     屏幕浮泡（UI_SecretChatOverlay）；0.2.0 把它改成了黑↔黑幕无线电（UI_MastermindRadio），
-    ///     且门禁要求 (Black‖Dark) + KnownBlackIds 非空，本模式没有黑幕 ⇒ 这些文案**没有泡泡**，
-    ///     只剩发信机里的 DeviceChat 副本（NoticeToWhiteChannel）可回看。
-    ///   - 死亡还有一个原版固定台词横幅：S_SYSTEM_MESSAGE{BlackKilled}
-    ///     （「黑击杀了一名白。」窄横幅 + 刀音），见 BroadcastKillBanner。
+    /// 通道（0.2.6 起）：
+    ///   - 需要全员立即看到的提醒：逐人发 NormalChat，PlayerId 填收件人自己
+    ///     ⇒ 客户端 FieldChatBubbles 把自己当成发送者，气泡显示在各自角色头上。
+    ///   - DeviceChat 广播（NoticeToWhiteChannel）作为发信机 NormalLog 的回放副本，
+    ///     并在服务端 RecordDeviceChat 留档（Detective 阶段由原版补发给死者）。
+    ///   - 死亡还有一个原版固定台词横幅：S_SYSTEM_MESSAGE{BlackKilled}，见 BroadcastKillBanner。
     ///
     /// 分发方式：
     ///   进房介绍 —— 单发给该玩家，{knife} 按发刀模式替换
@@ -30,9 +29,8 @@ namespace HideAndSeek.Features.Broadcast
     ///   公开黑方身份（RevealBlackOnKnife）—— 拿刀通告内换行追加；开局发刀模式追加进白方
     ///   开局消息，并把该条消息按 DeviceChat 记进公共发信机（可回看，见 NoticeToWhiteChannel）
     ///
-    /// 已知限制：0.2.0 的 SecretChat 不落历史、不写日志，客户端只保留最后一条（RadioLatest）；
-    /// 发信机界面 AddRow（:46801）会用 DeviceId 反查名字，故这里用魔数；
-    /// Time 必须填当前 SurviveTime，否则客户端按过期丢弃。
+    /// 回放副本：发信机 DeviceChat 进入 Voice.NormalLog，每次打开弹窗重放；
+    /// 服务端 RecordDeviceChat 留档供 Detective 阶段补发给死者。
     /// </summary>
     [HarmonyPatch]
     [PatchFeature(
@@ -131,16 +129,13 @@ namespace HideAndSeek.Features.Broadcast
 
         private static void Notice(GameRoom room, string text)
         {
-        // 第一条恒为 SecretChat：生存阶段弹泡 + 进密聊记录。
-        room.Broadcast(BuildText(text, EChatType.SecretChat));
+            if (room == null || string.IsNullOrEmpty(text))
+                return;
 
-        // 第二条按阶段自适应 —— 客户端每个阶段只有一条文字链路有效：
-        //   大厅/学裁 → NormalChat（聊天面板）；它在生存阶段**不渲染**
-        //   生存阶段  → DeviceChat（公共发信机 NormalLog）
-        EChatType second = (room.State == EGameState.Lobby || room.State == EGameState.Trial)
-            ? EChatType.NormalChat
-            : EChatType.DeviceChat;
-        room.Broadcast(BuildText(text, second));
+            // 0.2.6：收件人自己 id 的 NormalChat → 原生场聊气泡（不依赖客户端 mod）。
+            ChatOut.SendSelfNoticeToAll(room, text);
+            // 发信机副本（DeviceChat 广播 + 服务端留档，供回放）。
+            NoticeToWhiteChannel(room, text);
         }
 
         /// <summary>
@@ -210,28 +205,24 @@ namespace HideAndSeek.Features.Broadcast
         /// <summary>
         /// 单独发给某人的提示（进房介绍走这里）。
         ///
-        /// 必须用 **NormalChat** 而不是 SecretChat：
-        /// 客户端 UI_SecretChatOverlay.OnSecretChatReceived 有 `State != Survive → skip`，
-        /// 而进房介绍是在大厅发的，走 SecretChat 的话弹泡会被直接丢弃，新人什么都看不到。
-        /// NormalChat 则进聊天栏，任何阶段都显示。
+        /// 必须用 **NormalChat**（收件人自己 id）而不是 SecretChat：
+        /// 0.2.6 的 SecretChat 是黑↔黑幕无线电，不承载场聊气泡；NormalChat 在 0.2.6
+        /// 由 FieldChatBubbles 以 MyPlayer 为发送者显示在本人头上，大厅同时还进聊天记录。
         ///
         /// 关于长度：SanitizeChat 的 100 字截断只发生在原版 Handle_C_CHAT_MESSAGE 内部；
         /// 我们直接构造包，不经过那个入口，因此不受 100 字限制。
         /// </summary>
         /// <summary>
-        /// 只发密聊通道（SecretChat）的全房通知，**不进普通聊天栏**。
-        /// 死亡通告用它 —— 黑方需要知道还剩几人，白方不需要看到这条。
+        /// 死亡通告：0.2.6 全员场聊气泡 + 公共发信机回放副本。
         /// </summary>
         private static void NoticeDeath(GameRoom room, string text)
         {
             if (room == null || string.IsNullOrEmpty(text))
                 return;
 
-            // SecretChat → 生存阶段即时弹泡 + 进密聊记录（黑方据此判断剩余人数）
-            // DeviceChat → 进公共发信机（NormalLog），便于事后回看
-            // 不能用 NormalChat：客户端只在 大厅/裁判 阶段渲染它，生存阶段是白发。
-            room.Broadcast(BuildText(text, EChatType.SecretChat));
-            room.Broadcast(BuildText(text, EChatType.DeviceChat));
+            // 0.2.6：全员场聊气泡 + 公共发信机回放副本（不再走 SecretChat）。
+            ChatOut.SendSelfNoticeToAll(room, text);
+            NoticeToWhiteChannel(room, text);
         }
 
         /// <summary>
@@ -287,8 +278,13 @@ namespace HideAndSeek.Features.Broadcast
         {
             if (player?.Session == null || string.IsNullOrEmpty(text))
                 return;
-            player.Session.Send(BuildText(text, chatType));
+            player.Session.Send(chatType == EChatType.NormalChat
+                ? ChatOut.SelfNotice(player, text)
+                : BuildText(text, chatType));
         }
+
+        private static S_CHAT_MESSAGE BuildForPlayer(GamePlayer player, EChatType chatType, string text)
+            => chatType == EChatType.NormalChat ? ChatOut.SelfNotice(player, text) : BuildText(text, chatType);
 
         /// <summary>
         /// 折行后发给该玩家：按 MaxLineWidth 折、按 MaxLinesPerMessage 分组、按 intervalMs 分条。
@@ -324,14 +320,14 @@ namespace HideAndSeek.Features.Broadcast
 
                 if (delay <= 0)
                 {
-                    player.Session.Send(BuildText(chunk, chatType));
+                    player.Session.Send(BuildForPlayer(player, chatType, chunk));
                 }
                 else
                 {
                     string payload = chunk;
                     GameRoom.Instance?.PushAfter(delay, delegate
                     {
-                        try { player?.Session?.Send(BuildText(payload, chatType)); }
+                        try { player?.Session?.Send(BuildForPlayer(player, chatType, payload)); }
                         catch (global::System.Exception ex) { Plugin.Log.LogWarning($"[HS] Broadcast：分段发送失败 — {ex.Message}"); }
                     });
                 }
@@ -560,7 +556,7 @@ namespace HideAndSeek.Features.Broadcast
                 bool isBlack = player.Color == EPlayerColor.Black || player.Color == EPlayerColor.Dark;
 
                 // 黑方身份追加在**同一条消息内**（白方开局消息末尾），不另发一条气泡 ——
-                // UI_SecretChatOverlay 同一时刻只留一条，另发只会把这条顶掉。
+                // FieldChatBubbles 同一玩家同一时刻只留一条，另发只会把这条顶掉。
                 string tip;
                 if (auto && isBlack)
                 {
@@ -570,7 +566,7 @@ namespace HideAndSeek.Features.Broadcast
                 else
                     tip = whiteTip ?? Titled(TextService.Format(StartBodyWhite?.Value));
 
-                SendRawTo(player, EChatType.SecretChat, tip);   // 局内气泡：原样，不折行
+                SendRawTo(player, EChatType.NormalChat, tip);   // 0.2.6 场聊气泡：收件人自己 id，原样不折行
             }
 
             // 白方频道（公共发信机）留一条同样的记录，供事后回看。
@@ -621,7 +617,6 @@ namespace HideAndSeek.Features.Broadcast
                 && p.Color != EPlayerColor.Dark);
 
             string name = __instance?.Name ?? "某人";
-            // 死亡通告只走密聊通道：黑方据此判断剩余人数，白方不必看到。
             NoticeDeath(room, TextService.Format(
                 DeathAnnounce?.Value,
                 ("name", name),
@@ -694,7 +689,7 @@ namespace HideAndSeek.Features.Broadcast
 
             // 自动指定黑方时刀是系统发的，不该说"捉迷藏开始了"（那意味着有人主动拿刀）。
             // 传统模式的那一行改由 SendStartTips 拼进开局提示的开头 —— 另发一条会被
-            // UI_SecretChatOverlay 的后一条顶掉。
+            // FieldChatBubbles 的后一条顶掉。
             if (AutoAssignBlack)
                 return;
 

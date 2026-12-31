@@ -343,16 +343,15 @@ namespace HideAndSeek.Features.Combat
             }
         }
 
-        /// <summary>系统告示：全房可见，并进入发信机（密聊）记录供随时回溯。</summary>
+        /// <summary>系统告示：全员场聊气泡 + 发信机记录供随时回溯。</summary>
         internal static void Announce(GameRoom room, string text)
         {
             try
             {
                 string body = text;   // 不带前缀：文案本身已含「黑方…」，前缀属冗余
 
-                // 两条通道：SecretChat → 弹泡 + 密聊记录；DeviceChat → 公共发信机记录。
-                // 不能用 NormalChat —— 客户端只在 大厅/裁判 渲染它，生存阶段等于白发。
-                room?.Broadcast(ChatOut.Broadcast(body, EChatType.SecretChat));
+                // 0.2.6：全员各自头顶的场聊气泡（收件人自己 id 的 NormalChat）+ 发信机副本。
+                ChatOut.SendSelfNoticeToAll(room, body);
                 room?.Broadcast(ChatOut.Broadcast(body, EChatType.DeviceChat));
             }
             catch (global::System.Exception ex)

@@ -145,9 +145,8 @@ namespace HideAndSeek.Features.Rule
             if (NotifyAttacker != null && !NotifyAttacker.Value) return;
             if (!NotifyReady(attacker)) return;
 
-            // 走**密聊**（客户端弹泡 + 密聊记录），而不是普通聊天栏 ——
-            // 见 ChatOut.SecretToPlayer 的注释（房主反馈过发错频道）
-            try { attacker.Session?.Send(ChatOut.SecretToPlayer(attacker, $"{target.Name} 处于首刀保护中，暂时无法击杀。")); }
+            // 0.2.6：SecretChat 是黑↔黑幕无线电，不保证有场聊气泡；改用收件人自己 id 的 NormalChat。
+            try { attacker.Session?.Send(ChatOut.SelfNotice(attacker, $"{target.Name} 处于首刀保护中，暂时无法击杀。")); }
             catch { }
         }
 

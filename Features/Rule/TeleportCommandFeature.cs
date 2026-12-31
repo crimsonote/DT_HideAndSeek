@@ -297,14 +297,9 @@ namespace HideAndSeek.Features.Rule
             {
                 try
                 {
-                        // 生存阶段 NormalChat 不渲染（等于白发），改用：
-                        //   SecretChat → 弹泡（发给被传送的目标本人）
-                        //   DeviceChat → 进他的公共发信机存档
-                        // 设备 ID 由 Core/ChatOut 统一给（避开真实 ChatDevice，显示为无署名系统消息）。
-                        foreach (var ct in new[] { EChatType.SecretChat, EChatType.DeviceChat })
-                        {
-                            target.Session.Send(ChatOut.Broadcast(landingText, ct));
-                        }
+                        // 0.2.6：目标本人自己 id 的 NormalChat → 他的场聊气泡；DeviceChat → 发信机存档。
+                        target.Session.Send(ChatOut.SelfNotice(target, landingText));
+                        target.Session.Send(ChatOut.Broadcast(landingText, EChatType.DeviceChat));
                 }
                 catch (global::System.Exception ex)
                 {
